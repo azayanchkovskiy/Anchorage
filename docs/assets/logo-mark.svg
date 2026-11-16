@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24">
+<title>Anchorage</title>
+<circle cx="12" cy="12" r="11.5" fill="#9e1a1d"/>
+<g fill="none" stroke="#fff3ea" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+<circle cx="12" cy="6.5" r="1.8"/><path d="M12 8.3v10.1M8.5 10.8h7M6 14c.4 3 2.9 4.5 6 4.5s5.6-1.5 6-4.5"/>
+</g>
+</svg>

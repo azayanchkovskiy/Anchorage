@@ -1,0 +1,36 @@
+# Метаданные в PostgreSQL вместо SQLite — дополнение к docker-compose.yml (блобы в S3).
+# Контейнеру Anchorage локальный том не нужен: метаданные в PostgreSQL, блобы в S3.
+#
+#   # в .env: ANCHORAGE_SECRET_KEY=$(openssl rand -base64 32) и POSTGRES_PASSWORD=...
+#   docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d --build
+#
+# Перенос существующей SQLite-базы: docs/STORAGE.md, раздел «База метаданных».
+
+services:
+  postgres:
+    image: postgres:${POSTGRES_VERSION:-17}
+    environment:
+      POSTGRES_DB: anchorage
+      POSTGRES_USER: anchorage
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U anchorage -d anchorage"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  anchorage:
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ANCHORAGE_DB_DRIVER: postgres
+      ANCHORAGE_DB_DSN: postgres://anchorage:${POSTGRES_PASSWORD}@postgres:5432/anchorage?sslmode=disable
+      # Обязателен с PostgreSQL: файла secret.key рядом с базой нет.
+      ANCHORAGE_SECRET_KEY: ${ANCHORAGE_SECRET_KEY:?set ANCHORAGE_SECRET_KEY in .env (openssl rand -base64 32)}
+
+volumes:
+  postgres-data:

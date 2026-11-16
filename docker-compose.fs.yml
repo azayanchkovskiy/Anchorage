@@ -1,0 +1,47 @@
+# Минимальный вариант: один контейнер, блобы на локальном томе (без S3).
+#
+#   ANCHORAGE_ADMIN_PASSWORD='<надёжный-пароль>' docker compose -f docker-compose.fs.yml up -d --build
+
+services:
+  anchorage:
+    image: ${ANCHORAGE_IMAGE:-anchorage}:${ANCHORAGE_VERSION:-latest}
+    build:
+      context: .
+      args:
+        VERSION: ${ANCHORAGE_VERSION:-latest}
+        INSTALL_TRIVY: ${INSTALL_TRIVY:-true}
+        TRIVY_VERSION: ${TRIVY_VERSION:-0.75.0}
+    environment:
+      ANCHORAGE_EXTERNAL_URL: ${ANCHORAGE_EXTERNAL_URL:-http://localhost:8080}
+      ANCHORAGE_TRUSTED_PROXIES: ${ANCHORAGE_TRUSTED_PROXIES:-}
+      # База метаданных: sqlite (по умолчанию, /data/anchorage.db) или postgres (ANCHORAGE_DB_DSN
+      # и обязательный ANCHORAGE_SECRET_KEY — добавьте его сюда) — см. docs/STORAGE.md, «База метаданных».
+      ANCHORAGE_DB_DRIVER: ${ANCHORAGE_DB_DRIVER:-sqlite}
+      ANCHORAGE_DB_PATH: /data/anchorage.db
+      ANCHORAGE_DB_DSN: ${ANCHORAGE_DB_DSN:-}
+      ANCHORAGE_STORAGE_DRIVER: filesystem
+      ANCHORAGE_STORAGE_FS_ROOT: /data/blobs
+      ANCHORAGE_ADMIN_USERNAME: ${ANCHORAGE_ADMIN_USERNAME:-admin}
+      ANCHORAGE_ADMIN_PASSWORD: ${ANCHORAGE_ADMIN_PASSWORD:?set ANCHORAGE_ADMIN_PASSWORD}
+      ANCHORAGE_PROJECT_CREATION: ${ANCHORAGE_PROJECT_CREATION:-everyone}
+      ANCHORAGE_PROJECT_DEFAULT_QUOTA_BYTES: ${ANCHORAGE_PROJECT_DEFAULT_QUOTA_BYTES:-0}
+      ANCHORAGE_UI_ANONYMOUS_BROWSE: ${ANCHORAGE_UI_ANONYMOUS_BROWSE:-false}
+      ANCHORAGE_GC_INTERVAL: ${ANCHORAGE_GC_INTERVAL:-24h}
+      ANCHORAGE_SCANNER_ENABLED: ${ANCHORAGE_SCANNER_ENABLED:-true}
+      ANCHORAGE_SCANNER_TRIVY_PATH: /usr/local/bin/trivy
+      ANCHORAGE_COMPOSER_PROXY_ALLOWED_HOSTS: ${ANCHORAGE_COMPOSER_PROXY_ALLOWED_HOSTS:-}
+    ports:
+      - "${ANCHORAGE_PUBLISH_PORT:-8080}:8080"
+    volumes:
+      - anchorage-data:/data
+      # - anchorage-nfs:/data/nfs   # NFS для блобов, см. docker-compose.yml и docs/STORAGE.md
+    restart: unless-stopped
+
+volumes:
+  anchorage-data:
+  # anchorage-nfs:
+  #   driver: local
+  #   driver_opts:
+  #     type: nfs
+  #     o: "addr=10.0.0.5,nfsvers=4,rw"
+  #     device: ":/export/anchorage"

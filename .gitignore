@@ -1,0 +1,19 @@
+/bin/
+/data/
+/dist/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+/config.yaml
+*.test
+*.out
+coverage.*
+.idea/
+.vscode/
+.DS_Store
+/anchorage
+.env
+# runtime data and keys anywhere in the tree (e.g. left by tests)
+secret.key
+**/data/

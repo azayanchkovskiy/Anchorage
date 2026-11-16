@@ -1,0 +1,113 @@
+# Anchorage + SeaweedFS (S3-совместимое хранилище) — полный стенд.
+#
+#   cp .env.example .env          # задайте ANCHORAGE_ADMIN_PASSWORD и ключи S3
+#   docker compose up -d --build
+#
+# UI/API/реестр: http://localhost:8080 (логин admin / ANCHORAGE_ADMIN_PASSWORD)
+# S3 API SeaweedFS: http://localhost:8333 (ключи S3_ACCESS_KEY / S3_SECRET_KEY)
+#
+# Образ minio/minio больше не публикуется на Docker Hub, поэтому для локального S3
+# используется SeaweedFS. Для внешнего S3 (AWS, Yandex Object Storage, MinIO и т.п.)
+# задайте ANCHORAGE_S3_* в .env и запускайте только сервис anchorage:
+#   docker compose up -d --build --no-deps anchorage
+
+x-s3-credentials: &s3-credentials
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-anchorage}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY in .env}
+
+services:
+  seaweedfs:
+    image: chrislusf/seaweedfs:${SEAWEEDFS_VERSION:-4.47}
+    environment: *s3-credentials
+    # Конфиг S3-идентичности собирается из переменных окружения при старте.
+    # volume.max/volumeSizeLimitMB: каждому бакету (коллекции) нужны свои тома,
+    # с настройками по умолчанию на маленьком диске SeaweedFS отвечает 500.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        mkdir -p /etc/seaweedfs
+        printf '{"identities":[{"name":"anchorage","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' \
+          "$$S3_ACCESS_KEY" "$$S3_SECRET_KEY" > /etc/seaweedfs/s3.json
+        exec weed server -dir=/data -ip.bind=0.0.0.0 \
+          -master.volumeSizeLimitMB=1024 -volume.max=100 \
+          -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+    ports:
+      - "${S3_PUBLISH_PORT:-8333}:8333"
+    volumes:
+      - seaweedfs-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8333/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+
+  anchorage:
+    image: ${ANCHORAGE_IMAGE:-anchorage}:${ANCHORAGE_VERSION:-latest}
+    build:
+      context: .
+      args:
+        VERSION: ${ANCHORAGE_VERSION:-latest}
+        INSTALL_TRIVY: ${INSTALL_TRIVY:-true}
+        TRIVY_VERSION: ${TRIVY_VERSION:-0.75.0}
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+    environment:
+      ANCHORAGE_LISTEN: ":8080"
+      ANCHORAGE_EXTERNAL_URL: ${ANCHORAGE_EXTERNAL_URL:-http://localhost:8080}
+      # CIDR reverse proxy через запятую, если Anchorage стоит за nginx/ingress (см. README)
+      ANCHORAGE_TRUSTED_PROXIES: ${ANCHORAGE_TRUSTED_PROXIES:-}
+      # База метаданных: sqlite (файл на томе /data) или postgres — см. docker-compose.postgres.yml.
+      # С postgres обязателен ANCHORAGE_SECRET_KEY (файла secret.key рядом с базой нет); здесь он
+      # намеренно не передаётся, чтобы у существующей SQLite-инсталляции не сменился ключ секретов.
+      ANCHORAGE_DB_DRIVER: ${ANCHORAGE_DB_DRIVER:-sqlite}
+      ANCHORAGE_DB_PATH: /data/anchorage.db
+      ANCHORAGE_DB_DSN: ${ANCHORAGE_DB_DSN:-}
+      # Хранилище первого запуска; потом — «Администрирование → Хранилище» (S3, SMB, NFS, диск).
+      # ANCHORAGE_STORAGE_LOCK=true зафиксирует хранилище в этих переменных.
+      ANCHORAGE_STORAGE_LOCK: ${ANCHORAGE_STORAGE_LOCK:-false}
+      ANCHORAGE_STORAGE_DRIVER: s3
+      ANCHORAGE_S3_ENDPOINT: ${ANCHORAGE_S3_ENDPOINT:-seaweedfs:8333}
+      ANCHORAGE_S3_REGION: ${ANCHORAGE_S3_REGION:-us-east-1}
+      ANCHORAGE_S3_BUCKET: ${ANCHORAGE_S3_BUCKET:-anchorage}
+      ANCHORAGE_S3_ACCESS_KEY: ${ANCHORAGE_S3_ACCESS_KEY:-${S3_ACCESS_KEY:-anchorage}}
+      ANCHORAGE_S3_SECRET_KEY: ${ANCHORAGE_S3_SECRET_KEY:-${S3_SECRET_KEY:?set S3_SECRET_KEY in .env}}
+      ANCHORAGE_S3_PREFIX: ${ANCHORAGE_S3_PREFIX:-}
+      ANCHORAGE_S3_USE_SSL: ${ANCHORAGE_S3_USE_SSL:-false}
+      ANCHORAGE_S3_PATH_STYLE: ${ANCHORAGE_S3_PATH_STYLE:-true}
+      ANCHORAGE_S3_CREATE_BUCKET: ${ANCHORAGE_S3_CREATE_BUCKET:-true}
+      ANCHORAGE_ADMIN_USERNAME: ${ANCHORAGE_ADMIN_USERNAME:-admin}
+      ANCHORAGE_ADMIN_PASSWORD: ${ANCHORAGE_ADMIN_PASSWORD:?set ANCHORAGE_ADMIN_PASSWORD in .env}
+      ANCHORAGE_PROJECT_CREATION: ${ANCHORAGE_PROJECT_CREATION:-everyone}
+      ANCHORAGE_PROJECT_DEFAULT_QUOTA_BYTES: ${ANCHORAGE_PROJECT_DEFAULT_QUOTA_BYTES:-0}
+      ANCHORAGE_UI_ANONYMOUS_BROWSE: ${ANCHORAGE_UI_ANONYMOUS_BROWSE:-false}
+      ANCHORAGE_GC_INTERVAL: ${ANCHORAGE_GC_INTERVAL:-24h}
+      ANCHORAGE_SCANNER_ENABLED: ${ANCHORAGE_SCANNER_ENABLED:-true}
+      ANCHORAGE_SCANNER_WORKERS: ${ANCHORAGE_SCANNER_WORKERS:-2}
+      ANCHORAGE_SCANNER_OSV_URL: ${ANCHORAGE_SCANNER_OSV_URL:-https://api.osv.dev}
+      ANCHORAGE_SCANNER_TRIVY_PATH: /usr/local/bin/trivy
+      # разрешённые хосты прокси Packagist через запятую; пусто — значение по умолчанию
+      ANCHORAGE_COMPOSER_PROXY_ALLOWED_HOSTS: ${ANCHORAGE_COMPOSER_PROXY_ALLOWED_HOSTS:-}
+    ports:
+      - "${ANCHORAGE_PUBLISH_PORT:-8080}:8080"
+    volumes:
+      - anchorage-data:/data
+      # NFS для блобов (Администрирование → Хранилище → NFS, точка монтирования /data/nfs):
+      # - anchorage-nfs:/data/nfs
+    restart: unless-stopped
+
+volumes:
+  seaweedfs-data:
+  anchorage-data:
+  # Том NFS монтирует демон Docker — контейнеру не нужны привилегии. Адрес, опции и экспорт
+  # подставьте свои (страница «Хранилище» генерирует этот фрагмент):
+  # anchorage-nfs:
+  #   driver: local
+  #   driver_opts:
+  #     type: nfs
+  #     o: "addr=10.0.0.5,nfsvers=4,rw"
+  #     device: ":/export/anchorage"

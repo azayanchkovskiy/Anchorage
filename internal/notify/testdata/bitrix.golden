@@ -1,0 +1,10 @@
+[B]Anchorage: найдены уязвимости[/B]
+Проект: [B]team<&>[/B]
+Образ: team<&>/app/<b>web</b>:v1.0, :［url=x］
+Уязвимостей с CVSS ≥ 7.0: [B]3[/B] (CRITICAL 1 · HIGH 2 · MEDIUM 0 · LOW 0)
+Максимальная оценка CVSS: [B]9.8[/B]
+[B]Самые опасные:[/B]
+• [URL=https://nvd.example/CVE?a=1&b=2|x>y]CVE-2024-0001[/URL] — 9.8 CRITICAL, openssl<script> 1.1 → 1.2
+• GHSA-［b］x — 7.5 HIGH, lib*bold*`code` 2.0
+• CVE-2024-0003 — н/д HIGH, z 3
+[URL=https://registry.example/#/projects/team/images?repo=app&digest=sha256:01]Открыть в Anchorage[/URL]

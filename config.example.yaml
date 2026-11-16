@@ -1,0 +1,325 @@
+# Пример конфигурации Anchorage.
+# Версия: v0.4.3. Запуск: anchorage -config config.yaml (или ANCHORAGE_CONFIG=config.yaml).
+# Полный список параметров и переменных — docs/OPERATIONS.md, раздел «Справочник настроек».
+# Любой параметр можно переопределить переменной окружения ANCHORAGE_* (env важнее файла),
+# имя переменной указано в комментарии.
+
+# Адрес, на котором слушает HTTP-сервер. ANCHORAGE_LISTEN
+listen: ":8080"
+
+# Внешний URL сервиса (без завершающего "/"), используется в генерируемых ссылках
+# (индексы PyPI/Composer, Location в Docker API) и в CSRF-проверке заголовка Origin.
+# За reverse proxy укажите публичный адрес (например "https://registry.example.com"),
+# иначе при переписанном Host веб-интерфейс получит 403 на изменения. ANCHORAGE_EXTERNAL_URL
+external_url: "http://localhost:8080"
+
+# Ключ шифрования секретов, которые хранятся в базе: client secret провайдеров SSO (Keycloak, GitLab),
+# пароль сервисной учётной записи LDAP, ключи S3/SMB. Любая строка (из неё выводится ключ AES-256-GCM).
+# Пусто — при первом запуске создаётся случайный ключ в файле secret.key рядом с базой (права 0600):
+# сохраняйте его вместе с резервной копией базы. Смена ключа делает сохранённые секреты нечитаемыми —
+# их придётся ввести заново. Рекомендуется задавать через окружение / секрет Kubernetes. ANCHORAGE_SECRET_KEY
+secret_key: ""
+
+auth:
+  # Время жизни сеанса веб-интерфейса после последнего действия (скользящее), Go duration.
+  # Независимо от активности сеанс заканчивается через 7 дней после входа. ANCHORAGE_SESSION_TTL
+  session_ttl: "12h"
+
+# Redis — необязательно. С ним сеансы веб-интерфейса хранятся и в Redis (запись в обе стороны:
+# база остаётся источником истины, перезапуск Redis никого не разлогинивает), а часто читаемые
+# записи (пользователи без хэшей паролей, проекты, группы, участники, роботы, настройки)
+# кэшируются, чтобы реже читать базу. Без redis.url всё как раньше — только база.
+# Недоступный Redis не ломает запросы: сервер пишет предупреждение и читает базу.
+# См. docs/STORAGE.md, «Redis: сессии и кэш».
+redis:
+  # redis://[:пароль@]хост:6379/0, для TLS — rediss://… ANCHORAGE_REDIS_URL
+  url: ""
+  # Префикс всех ключей (несколько установок могут делить один Redis). ANCHORAGE_REDIS_KEY_PREFIX
+  key_prefix: "anchorage:"
+
+cache:
+  # Кэш записей в Redis; по умолчанию включён, если задан redis.url. false — в Redis только
+  # сеансы. ANCHORAGE_CACHE_ENABLED
+  # enabled: true
+  # Сколько живёт запись кэша (Go duration). Изменения видны сразу (кэш сбрасывается при записи),
+  # TTL лишь ограничивает худший случай — например, потерю связи с Redis во время записи.
+  # ANCHORAGE_CACHE_TTL
+  ttl: "5m"
+
+server:
+  # Доверенные reverse proxy (CIDR или одиночные IP). Только для запросов от этих адресов IP клиента
+  # берётся из X-Forwarded-For (крайний правый адрес не из списка) или X-Real-IP; от остальных пиров
+  # заголовки игнорируются. IP клиента используется для защиты от перебора паролей.
+  # Пусто — всегда адрес TCP-соединения. За прокси без этой настройки все клиенты выглядят как один IP:
+  # неудачные попытки злоумышленника тогда задерживают вход пользователя и с других машин.
+  # ANCHORAGE_TRUSTED_PROXIES (через запятую, например "10.0.0.0/8,172.16.0.0/12")
+  trusted_proxies: []
+  # Таймауты HTTP-сервера (Go duration; пусто — значение по умолчанию, "0" — выключить, не советуем).
+  # Общих ReadTimeout/WriteTimeout нет: слои образов и пакеты по несколько ГБ грузятся долго. Вместо
+  # них — таймауты простоя: медленный, но живой клиент работает, зависший обрывается.
+  # Чтение строки запроса и заголовков (slowloris). ANCHORAGE_READ_HEADER_TIMEOUT
+  read_header_timeout: "10s"
+  # Простаивающее keep-alive соединение закрывается. ANCHORAGE_IDLE_TIMEOUT
+  idle_timeout: "120s"
+  # Тело запроса (загрузка) должно присылать данные хотя бы так часто. ANCHORAGE_BODY_IDLE_TIMEOUT
+  body_idle_timeout: "60s"
+  # Каждая запись ответа должна уйти клиенту за это время (клиент перестал читать). ANCHORAGE_WRITE_IDLE_TIMEOUT
+  write_idle_timeout: "120s"
+  # Максимальный размер заголовков запроса, байт (больше — 431). ANCHORAGE_MAX_HEADER_BYTES
+  max_header_bytes: 65536
+
+# Ограничение частоты запросов (token bucket) и параллельности — защита от DDoS и злоупотреблений.
+# Для каждого числа: 0 (не задано) — значение по умолчанию, отрицательное — ограничение выключено.
+# Ответ сверх лимита — 429 с Retry-After; в журнал — не чаще раза в 10 с ("requests throttled").
+# IP клиента берётся с учётом server.trusted_proxies. Подробно: docs/OPERATIONS.md.
+limits:
+  # Выключатель всех лимитов запросов (лимитер входа работает всегда). ANCHORAGE_LIMITS_ENABLED
+  enabled: true
+  # На IP клиента до аутентификации, все запросы (кроме /healthz). ANCHORAGE_LIMITS_IP_RPS / _IP_BURST
+  ip_rps: 1000
+  ip_burst: 2000
+  # На субъекта (пользователь / робот, для анонимов — IP), раздельные бюджеты:
+  # REST API (/api, /ui/docs). ANCHORAGE_LIMITS_API_RPS / _API_BURST
+  api_rps: 50
+  api_burst: 200
+  # Реестр и пакеты (/v2, /repository) — отдельно, чтобы работа в UI не тормозила CI.
+  # ANCHORAGE_LIMITS_REGISTRY_RPS / _REGISTRY_BURST
+  registry_rps: 200
+  registry_burst: 1000
+  # Дорогие операции: поиск, статистика, отчёты, сканирование, импорт и inspect, проверка слежения,
+  # тесты подключений, GC, вход и смена пароля, npm search/audit/login.
+  # ANCHORAGE_LIMITS_EXPENSIVE_RPS / _EXPENSIVE_BURST
+  expensive_rps: 1
+  expensive_burst: 20
+  # Множители бюджетов для аутентифицированных роботов (CI) и пользователей.
+  # ANCHORAGE_LIMITS_ROBOT_FACTOR / _USER_FACTOR
+  robot_factor: 4
+  user_factor: 2
+  # Одновременных запросов с одного IP / всего на сервер; одновременных загрузок с одного IP.
+  # CI-раннеры за NAT приходят с одного IP: docker push грузит до 5 слоёв параллельно, так что
+  # 256 загрузок — это ~50 одновременных push.
+  # ANCHORAGE_LIMITS_MAX_CONCURRENT_PER_IP / _MAX_CONCURRENT / _MAX_UPLOADS_PER_IP
+  max_concurrent_per_ip: 1024
+  max_concurrent: 4096
+  max_uploads_per_ip: 256
+  # Защита от перебора паролей — все проверки пароля: вход в UI, Basic/Bearer на /v2 и /repository,
+  # npm login, LDAP, смена пароля. 0 / пусто — значение по умолчанию.
+  login:
+    # Бесплатных неудач на пару (имя, IP), дальше задержка от backoff_base, удваивается до backoff_max.
+    # ANCHORAGE_LOGIN_FREE_FAILURES, _BACKOFF_BASE, _BACKOFF_MAX
+    free_failures: 5
+    backoff_base: "1s"
+    backoff_max: "5m"
+    # Счётчики забываются после этого времени без неудач. ANCHORAGE_LOGIN_FAILURE_WINDOW
+    failure_window: "15m"
+    # Неудач с одного IP по всем именам за ip_window — IP блокируется на ip_window.
+    # ANCHORAGE_LOGIN_IP_MAX_FAILURES, _IP_WINDOW
+    ip_max_failures: 50
+    ip_window: "5m"
+    # Неудач по одному имени со всех IP за failure_window (перебор с ботнета) — имя блокируется на
+    # user_lockout для всех IP, кроме тех, с которых пользователь успешно входил за 30 дней.
+    # Роботы не блокируются по имени (секрет 192 бита). -1 — выключить.
+    # ANCHORAGE_LOGIN_USER_MAX_FAILURES, _USER_LOCKOUT
+    user_max_failures: 100
+    user_lockout: "15m"
+
+database:
+  # База метаданных: "sqlite" (по умолчанию, файл path) или "postgres" (dsn; на локальный диск
+  # ничего не пишется, secret_key обязателен). См. docs/STORAGE.md, «База метаданных». ANCHORAGE_DB_DRIVER
+  driver: "sqlite"
+  # Путь к файлу SQLite с метаданными. ANCHORAGE_DB_PATH
+  path: "data/anchorage.db"
+  # Строка подключения PostgreSQL (URL или key=value), только для driver: postgres. ANCHORAGE_DB_DSN
+  # dsn: "postgres://anchorage:<пароль>@db.example.com:5432/anchorage?sslmode=require"
+
+# Хранилище блобов ПЕРВОГО запуска. При первом старте этот раздел записывается в базу как
+# активное хранилище; дальше хранилища (S3, SMB, NFS, диск) настраиваются и переключаются
+# с переносом данных в «Администрирование → Хранилище», и база важнее этого раздела
+# (при расхождении сервер пишет предупреждение в лог). См. docs/STORAGE.md.
+storage:
+  # Драйвер хранилища блобов: "filesystem" или "s3". ANCHORAGE_STORAGE_DRIVER
+  # (SMB и NFS добавляются в веб-интерфейсе; NFS — это смонтированный каталог.)
+  driver: "filesystem"
+
+  # true — всегда использовать этот раздел, переключение из интерфейса и API запрещено.
+  # ANCHORAGE_STORAGE_LOCK
+  lock: false
+
+  # Ограничения для хранилищ, добавленных в интерфейсе (см. docs/STORAGE.md).
+  # Каталоги «Локального диска» — только внутри этих каталогов (пусто — любые, кроме
+  # каталога БД, secret.key и кэша Trivy). ANCHORAGE_STORAGE_FS_ROOTS (через запятую)
+  allowed_fs_roots: []
+  # Разрешить S3/SMB на link-local и адресах метаданных облака (169.254.0.0/16 и т.п.).
+  # ANCHORAGE_STORAGE_ALLOW_PRIVATE_ENDPOINTS
+  allow_private_endpoints: false
+  # Разрешить S3 без ключей (AWS_*, ~/.aws/credentials, IAM-роль).
+  # ANCHORAGE_STORAGE_ALLOW_AMBIENT_CREDENTIALS
+  allow_ambient_credentials: false
+
+  filesystem:
+    # Корневой каталог для блобов. ANCHORAGE_STORAGE_FS_ROOT
+    root: "data/blobs"
+
+  s3:
+    # host[:port] без схемы, например "s3.amazonaws.com", "storage.yandexcloud.net", "minio:9000".
+    # ANCHORAGE_S3_ENDPOINT
+    endpoint: ""
+    # Регион бакета (для MinIO обычно "us-east-1", для Yandex — "ru-central1"). ANCHORAGE_S3_REGION
+    region: "us-east-1"
+    # Имя бакета. ANCHORAGE_S3_BUCKET
+    bucket: ""
+    # Ключ доступа. Если access_key и secret_key пусты — используются AWS_ACCESS_KEY_ID/
+    # AWS_SECRET_ACCESS_KEY, ~/.aws/credentials или IAM-роль инстанса. ANCHORAGE_S3_ACCESS_KEY
+    access_key: ""
+    # Секретный ключ. ANCHORAGE_S3_SECRET_KEY
+    secret_key: ""
+    # Необязательный префикс ключей внутри бакета (например "anchorage/prod"),
+    # позволяет делить один бакет между несколькими инсталляциями. ANCHORAGE_S3_PREFIX
+    prefix: ""
+    # Использовать HTTPS. ANCHORAGE_S3_USE_SSL
+    use_ssl: true
+    # Path-style адресация (http://endpoint/bucket/key) вместо virtual-host.
+    # Нужно для MinIO и большинства self-hosted S3. ANCHORAGE_S3_PATH_STYLE
+    path_style: false
+    # Создать бакет при старте, если его нет. Если false и бакета нет — сервер не запустится.
+    # ANCHORAGE_S3_CREATE_BUCKET
+    create_bucket: false
+
+# Администратор, создаваемый при первом запуске (если пользователя с таким именем ещё нет).
+# Пустой username отключает создание. Пароля по умолчанию нет: если password пуст,
+# при первом запуске генерируется случайный пароль и один раз печатается в лог
+# (уровень WARN, сообщение "bootstrap admin created with a GENERATED password").
+# Войдите с ним и сразу смените. Лучше задать пароль через переменную окружения,
+# а не хранить его в файле. На уже созданного пользователя параметр не влияет.
+admin:
+  # ANCHORAGE_ADMIN_USERNAME
+  username: "admin"
+  # ANCHORAGE_ADMIN_PASSWORD
+  password: ""
+
+ui:
+  # Веб-интерфейс и REST API (/api/v1) без входа: false (по умолчанию) — сначала окно входа,
+  # API отвечает 401 анонимам (кроме входа); true — анонимы смотрят публичные проекты.
+  # Скачивание публичных образов и пакетов (/v2, /repository) работает без входа в обоих случаях.
+  # ANCHORAGE_UI_ANONYMOUS_BROWSE
+  anonymous_browse: false
+
+projects:
+  # Кто может создавать проекты: "everyone" — любой аутентифицированный пользователь
+  # (по умолчанию, как в Harbor), "admin_only" — только системные администраторы.
+  # ANCHORAGE_PROJECT_CREATION
+  creation_restriction: "everyone"
+  # Квота проектов без своей квоты, байты (ANCHORAGE_PROJECT_DEFAULT_QUOTA_BYTES):
+  # 0 — по умолчанию 100 ГиБ, отрицательное — без ограничений.
+  default_quota_bytes: 0
+
+# Периодическая сборка мусора Docker-блобов (Go duration; "0" — отключить).
+# env: ANCHORAGE_GC_INTERVAL
+gc:
+  interval: "24h"
+
+# Статистика на главной странице (скачивания, загрузки, запросы, ошибки).
+stats:
+  # Сколько хранить почасовую статистику (Go duration, по умолчанию 720h = 30 дней).
+  # Старые записи удаляются при запуске и затем каждый час. Сравнение месяца
+  # с предыдущим месяцем показывается, только если хранится не меньше 1440h (60 дней).
+  # env: ANCHORAGE_STATS_RETENTION
+  retention: "720h"
+
+scanner:
+  # Включить сканирование уязвимостей (scan-on-push и ручной запуск). ANCHORAGE_SCANNER_ENABLED
+  enabled: true
+  # Число параллельных воркеров сканирования (минимум 1). ANCHORAGE_SCANNER_WORKERS
+  workers: 2
+  # Базовый URL OSV API для пакетов PyPI/Composer/Go/npm. ANCHORAGE_SCANNER_OSV_URL
+  osv_url: "https://api.osv.dev"
+  # Путь к бинарнику trivy для сканирования Docker-образов (пусто — trivy ищется в PATH;
+  # если его нет, образы не сканируются). В Docker-образе Anchorage: /usr/local/bin/trivy.
+  # ANCHORAGE_SCANNER_TRIVY_PATH
+  trivy_path: ""
+  # Предел размера JSON-отчёта trivy (байт; 0 — 1 ГиБ). Отчёт пишется в файл и разбирается
+  # потоково, так что это защита от мусора, а не расход памяти. Больший отчёт: скан без списка
+  # пакетов (уязвимости сохраняются). ANCHORAGE_SCANNER_TRIVY_MAX_REPORT_BYTES
+  trivy_max_report_bytes: 0
+
+notifications:
+  # Разрешить webhook-каналам уведомлений обращаться к адресам внутренней сети (частные, loopback,
+  # link-local). По умолчанию запрещено — защита от SSRF: проверяется каждый адрес после DNS.
+  # Каналы Slack и Битрикс24 всегда только https. ANCHORAGE_NOTIFY_ALLOW_PRIVATE
+  allow_private_webhooks: false
+  # Адрес Telegram Bot API (пусто — https://api.telegram.org). Можно указать локальный Bot API
+  # сервер или прокси; этот адрес считается доверенным. ANCHORAGE_NOTIFY_TELEGRAM_API_URL
+  telegram_api_url: ""
+  # Сами каналы (в том числе подписка на событие «Новая версия образа/пакета», upstream_new_version),
+  # сроки хранения журналов, правила очистки образов, язык по умолчанию и шаблон имени робота
+  # (robot$proj+name, robot-proj-name, …) хранятся в базе и настраиваются в интерфейсе
+  # (раздел администрирования) или через API: /api/v1/admin/settings, /api/v1/admin/notifications.
+
+composer_proxy:
+  # Хосты, на которые администратор проекта может направить прокси Packagist
+  # (поле проекта composer_proxy_url, только https). Точные имена хостов без схемы,
+  # порта и пути, регистр не важен. "*" — любой публичный хост (частные и loopback-адреса
+  # прокси не открывает никогда). Пустой список — значение по умолчанию.
+  # ANCHORAGE_COMPOSER_PROXY_ALLOWED_HOSTS (через запятую)
+  allowed_hosts:
+    - repo.packagist.org
+    - packagist.org
+    - mirrors.tencent.com
+
+npm_proxy:
+  # Хосты, на которые администратор проекта может направить прокси npm
+  # (поле проекта npm_proxy_url, только https; обычно https://registry.npmjs.org).
+  # Правила те же, что у composer_proxy.allowed_hosts.
+  # ANCHORAGE_NPM_PROXY_ALLOWED_HOSTS (через запятую)
+  allowed_hosts:
+    - registry.npmjs.org
+    - registry.yarnpkg.com
+    - registry.npmmirror.com
+
+go_proxy:
+  # Хосты, на которые администратор проекта может направить прокси модулей Go
+  # (поле проекта go_proxy_url, только https; обычно https://proxy.golang.org).
+  # По умолчанию прокси в проектах выключен. Правила те же, что у composer_proxy.allowed_hosts.
+  # ANCHORAGE_GO_PROXY_ALLOWED_HOSTS (через запятую)
+  allowed_hosts:
+    - proxy.golang.org
+
+imports:
+  # Импорт образов из внешних реестров по ссылке («Образы» → «Импортировать образ»,
+  # POST /api/v1/projects/{name}/imports). Сервер сам скачивает манифесты и слои (только https,
+  # только публичные адреса — защита от SSRF) и сохраняет их как docker push.
+  # Предел размера одного импорта (все выбранные платформы), байты. По умолчанию 10 ГиБ.
+  # ANCHORAGE_IMPORTS_MAX_BYTES
+  max_bytes: 10737418240
+  # Сколько импортов выполняется одновременно на реплике. ANCHORAGE_IMPORTS_WORKERS
+  workers: 2
+  # Предельное время одного импорта (Go duration, не меньше 1m). ANCHORAGE_IMPORTS_TIMEOUT
+  timeout: 2h
+  # Реестры, из которых можно импортировать (точные имена хостов; "*" — любой публичный).
+  # Пустой список — значение по умолчанию. ANCHORAGE_IMPORTS_ALLOWED_REGISTRIES (через запятую)
+  allowed_registries:
+    - docker.io
+    - registry-1.docker.io
+    - ghcr.io
+    - quay.io
+    - registry.k8s.io
+    - gcr.io
+    - mcr.microsoft.com
+    - public.ecr.aws
+
+watch:
+  # Слежение за новыми версиями образов и пакетов (уведомление upstream_new_version).
+  # Как часто проверять каждое слежение (Go duration, не меньше 5m; "0" — не проверять
+  # по расписанию, остаётся ручная проверка). ANCHORAGE_WATCH_INTERVAL
+  interval: 6h
+  # Минимальная пауза между запросами к одному внешнему хосту. ANCHORAGE_WATCH_HOST_INTERVAL
+  host_interval: 1s
+  # Хосты реестров пакетов, к которым могут обращаться слежения (кроме того, разрешены хосты
+  # composer_proxy.allowed_hosts, npm_proxy.allowed_hosts и go_proxy.allowed_hosts). "*" — любой публичный хост.
+  # ANCHORAGE_WATCH_PACKAGE_HOSTS (через запятую)
+  package_hosts:
+    - pypi.org
+    - proxy.golang.org
+    - repo.packagist.org
+    - packagist.org
+    - registry.npmjs.org

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#ebe2ce" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e0c0b" media="(prefers-color-scheme: dark)">
+<title>Anchorage — реестр артефактов</title>
+<link rel="icon" href="/ui/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/ui/static/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/ui/static/apple-touch-icon.png">
+<link rel="preload" href="/ui/static/fonts/spectral-sc-cyrillic-600.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/ui/static/fonts/spectral-sc-latin-600.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/ui/static/app.css">
+<script src="/ui/static/i18n.js" defer></script>
+<script src="/ui/static/app.js" defer></script>
+<script src="/ui/static/admin-auth.js" defer></script>
+<script src="/ui/static/admin-access.js" defer></script>
+<script src="/ui/static/admin-storage.js" defer></script>
+<script src="/ui/static/admin-settings.js" defer></script>
+<script src="/ui/static/upstream.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#app" id="skip">Перейти к содержимому</a>
+<div class="shell" id="shell">
+  <aside class="sidebar" id="sidebar" aria-label="Боковая панель">
+    <div class="sb-head">
+      <a class="brand" id="brand" href="#/" title="Обзор (g p)"><svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle class="d" cx="12" cy="12" r="10"/><circle cx="12" cy="6.8" r="1.7"/><path d="M12 8.5v9.7M8.8 10.8h6.4M6.6 14c.4 2.8 2.6 4.2 5.4 4.2s5-1.4 5.4-4.2"/></svg><span class="brand-name">Anchorage</span></a>
+      <span class="spacer"></span>
+      <button type="button" class="icon-btn only-mobile" id="sb-close" aria-label="Закрыть меню">✕</button>
+    </div>
+    <div class="sb-filter">
+      <input type="search" id="sb-filter" placeholder="Найти проект…" aria-label="Найти проект или репозиторий (клавиша /)" autocomplete="off" spellcheck="false">
+      <span class="kbd" aria-hidden="true">/</span>
+    </div>
+    <nav class="sb-nav" id="sb-nav" aria-label="Разделы"></nav>
+    <div class="sb-version hidden" id="sb-version"></div>
+  </aside>
+  <div class="backdrop hidden" id="backdrop"></div>
+  <div class="content">
+    <header class="topbar">
+      <button type="button" class="icon-btn" id="sb-toggle" aria-controls="sidebar" aria-expanded="true" aria-label="Скрыть боковую панель" title="Боковая панель">☰</button>
+      <span class="spacer"></span>
+      <button type="button" class="icon-btn" id="theme-toggle" aria-label="Тема оформления" title="Тема оформления">◐</button>
+      <div id="userbox" class="row"></div>
+    </header>
+    <main id="app" tabindex="-1"><p class="loading">Загрузка…</p></main>
+  </div>
+</div>
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+</body>
+</html>
