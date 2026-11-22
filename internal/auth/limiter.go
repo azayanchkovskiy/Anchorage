@@ -310,3 +310,22 @@ func (s *Service) trusted(a netip.Addr) bool {
 	}
 	return false
 }
+
+// inTrustedPull reports whether r's resolved client IP is in a trusted-pull
+// network (access.trusted_pull_networks).
+func (s *Service) inTrustedPull(r *http.Request) bool {
+	if len(s.TrustedPullNetworks) == 0 {
+		return false
+	}
+	a, err := netip.ParseAddr(s.ClientIP(r))
+	if err != nil {
+		return false
+	}
+	a = a.Unmap().WithZone("")
+	for _, p := range s.TrustedPullNetworks {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}

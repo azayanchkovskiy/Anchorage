@@ -71,6 +71,10 @@ type LimitsConfig struct {
 	// Basic / Bearer on /v2 and /repository, npm login, LDAP, password
 	// change). Always on.
 	Login LoginLimitsConfig `yaml:"login"`
+
+	// Ban: the per-IP abuse ban that blocks IPs flooding the server with
+	// requests (access.go). Off by default.
+	Ban BanConfig `yaml:"ban"`
 }
 
 // LoginLimitsConfig mirrors the auth package's limiter settings; zero

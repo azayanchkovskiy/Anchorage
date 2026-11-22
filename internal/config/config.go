@@ -36,6 +36,10 @@ type Config struct {
 	// limiter (limits.go).
 	Limits LimitsConfig `yaml:"limits"`
 
+	// Access: network-based access shortcuts, e.g. trusted networks that may
+	// pull private projects without credentials (access.go).
+	Access AccessConfig `yaml:"access"`
+
 	Database struct {
 		// Driver is "sqlite" (default: a file at Path) or "postgres" (DSN;
 		// nothing is written to the local disk, secret_key is required).
@@ -371,6 +375,9 @@ func (c *Config) Validate() error {
 	if _, err := ParsePrefixes(c.Server.TrustedProxies); err != nil {
 		return fmt.Errorf("server.trusted_proxies: %w", err)
 	}
+	if err := c.validateAccess(); err != nil {
+		return err
+	}
 	for _, h := range c.ComposerProxy.AllowedHosts {
 		if h = normHost(h); h != "" && h != "*" && strings.ContainsAny(h, "/:@?#* \t") {
 			return fmt.Errorf("composer_proxy.allowed_hosts: %q must be a bare host name (no scheme, port or path) or \"*\"", h)
@@ -461,6 +468,7 @@ func applyEnv(c *Config) {
 	}
 	applyUpstreamEnv(c)
 	applyLimitsEnv(c)
+	applyAccessEnv(c)
 	str("DB_DRIVER", &c.Database.Driver)
 	str("DB_PATH", &c.Database.Path)
 	str("DB_DSN", &c.Database.DSN)

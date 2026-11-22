@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hirochachacha/go-smb2"
+	"github.com/cloudsoda/go-smb2"
 )
 
 // SMBConfig describes an SMB2/3 share (Windows Server, Samba, NAS).
@@ -184,7 +184,7 @@ func (s *SMB) dial(ctx context.Context) (*smbConn, error) {
 	}
 	c := &smbConn{tcp: tcp}
 	d := &smb2.Dialer{Initiator: &smb2.NTLMInitiator{User: s.cfg.User, Password: s.cfg.Password, Domain: s.cfg.Domain}}
-	if c.sess, err = d.DialContext(dctx, tcp); err != nil {
+	if c.sess, err = d.DialConn(dctx, tcp, s.cfg.Host); err != nil {
 		c.close()
 		return nil, err
 	}
@@ -267,8 +267,9 @@ func isSMBBroken(err error) bool {
 		errors.Is(err, fs.ErrPermission) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
-	var ce *smb2.ContextError
-	return !errors.As(err, &ce)
+	// Any other error (transport, invalid response, server reset) may mean
+	// the pooled session is unusable; do() retries once on a fresh one.
+	return true
 }
 
 // do runs fn on a pooled session, retrying once on a fresh session when the

@@ -122,6 +122,37 @@ limits:
     # ANCHORAGE_LOGIN_USER_MAX_FAILURES, _USER_LOCKOUT
     user_max_failures: 100
     user_lockout: "15m"
+  # Автоматический бан IP за флуд: адрес, превысивший любое из правил, блокируется на duration
+  # ещё ДО аутентификации и token-bucket — дешёвый сброс потока запросов. ВЫКЛЮЧЕН по умолчанию:
+  # автобан может отрезать целый офис или парк CI за одним NAT, поэтому включайте осознанно, а общие
+  # исходящие адреса держите в whitelist. Доверенные прокси (server.trusted_proxies) не банятся.
+  ban:
+    # Включить бан. ANCHORAGE_LIMITS_BAN_ENABLED
+    enabled: false
+    # Насколько банить (Go duration). ANCHORAGE_LIMITS_BAN_DURATION
+    duration: "15m"
+    # CIDR / IP, которые никогда не считаются и не банятся (общий NAT, раннеры, мониторинг).
+    # ANCHORAGE_LIMITS_BAN_WHITELIST (через запятую)
+    whitelist: []
+    # Правила: бан срабатывает, когда за window пришло больше max запросов. Можно несколько окон
+    # (например 5 и 10 минут). Пусто при enabled — значения по умолчанию ниже (рассчитаны так, чтобы
+    # обычный клиент и активный CI их не задевали). ANCHORAGE_LIMITS_BAN_RULES как "5m:6000,10m:10000"
+    rules:
+      - window: "5m"
+        max: 6000
+      - window: "10m"
+        max: 10000
+
+# Сетевые сокращения доступа.
+access:
+  # CIDR / IP, которым разрешено читать и СКАЧИВАТЬ из любого проекта — включая приватные —
+  # без авторизации. Для доверенных внутренних сетей, обращающихся к Anchorage напрямую
+  # (CI-раннеры, pod/service CIDR Kubernetes, офисный диапазон): `docker pull` / `pip install` /
+  # `go get` с такого адреса проходит по приватному репозиторию без логина. Push, удаление и
+  # любое управление по-прежнему требуют учётных данных — сокращение даёт только чтение и pull.
+  # За reverse proxy сравнивается адрес, вычисленный через server.trusted_proxies, поэтому задайте
+  # и его. Пусто — выключено. ANCHORAGE_ACCESS_TRUSTED_PULL_NETWORKS (через запятую)
+  trusted_pull_networks: []
 
 database:
   # База метаданных: "sqlite" (по умолчанию, файл path) или "postgres" (dsn; на локальный диск

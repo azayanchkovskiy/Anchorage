@@ -22,6 +22,7 @@ import (
 	"anchorage/internal/cache"
 	"anchorage/internal/config"
 	"anchorage/internal/imports"
+	"anchorage/internal/ipban"
 	"anchorage/internal/limits"
 	"anchorage/internal/notify"
 	"anchorage/internal/packages/composer"
@@ -69,6 +70,9 @@ type Server struct {
 	// Limiter applies the request rate limits (switched off, not nil, with
 	// limits.enabled=false; the web UI settings can turn it on).
 	Limiter *ratelimit.Limiter
+	// Ban blocks client IPs that flood the server (nil when limits.ban is
+	// off). Its janitor stops with the context passed to New.
+	Ban *ipban.Banner
 }
 
 // NewBlobDriver builds the configured storage driver.
@@ -86,6 +90,7 @@ func NewBlobDriver(ctx context.Context, c config.StorageConfig) (storage.Driver,
 func New(ctx context.Context, cfg *config.Config, st *store.Store, blobs storage.Driver, log *slog.Logger) (srv *Server, err error) {
 	authSvc := auth.New(st)
 	authSvc.TrustedProxies = cfg.TrustedProxyPrefixes()
+	authSvc.TrustedPullNetworks = cfg.TrustedPullPrefixes()
 	authSvc.SessionTTL = cfg.SessionTTL()
 	authSvc.ExternalURL = cfg.ExternalURL // https: Secure session cookie
 	// Throwaway databases (tests) get an ephemeral key: their secrets die
@@ -208,11 +213,30 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, blobs storage
 	h := d.Auth.Middleware(root)
 	h = api.CSRFGuard(cfg.ExternalURL, h)
 	h = lim.Outer(h) // per client IP: before authentication
+	// Abuse ban: refuse flooding IPs before the rate buckets and auth (off
+	// unless limits.ban.enabled). Its janitor stops with ctx.
+	var banner *ipban.Banner
+	if cfg.BanEnabled() {
+		rules := make([]ipban.Rule, 0, len(cfg.BanRulesEffective()))
+		for _, r := range cfg.BanRulesEffective() {
+			rules = append(rules, ipban.Rule{Window: r.Window, Max: r.Max})
+		}
+		banner = ipban.New(ctx, ipban.Options{
+			Duration:  cfg.BanDuration(),
+			Rules:     rules,
+			Whitelist: cfg.BanWhitelistPrefixes(),
+			ClientIP:  authSvc.ClientIP,
+			Log:       log,
+		})
+		if banner != nil {
+			h = banner.Middleware(h)
+		}
+	}
 	h = ratelimit.Deadlines(cfg.BodyIdleTimeout(), cfg.WriteIdleTimeout(), h)
 	h = securityHeaders(h)
 	col.Start()
 	return &Server{Deps: d, Handler: logging(log, col, h), Scanner: sc, Usage: rec, Storage: mgr, Notify: nt, Cache: rc, Stats: col,
-		Imports: imp, Watch: wc, Limiter: lim}, nil
+		Imports: imp, Watch: wc, Limiter: lim, Ban: banner}, nil
 }
 
 // HTTPServer returns the http.Server for handler with the configured

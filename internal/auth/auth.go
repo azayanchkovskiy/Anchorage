@@ -69,6 +69,11 @@ type Principal struct {
 	// caps are the effective capabilities (ResolveUser); nil = those of
 	// the built-in own role.
 	caps map[Capability]bool
+	// TrustedPull is set on an anonymous principal whose client IP is in a
+	// trusted-pull network (config access.trusted_pull_networks): it may
+	// read and pull from any project, private ones included, without
+	// credentials. It never grants push or management.
+	TrustedPull bool
 	// Session is the ID of the web UI session that authenticated the
 	// request (0 for Basic / robot credentials).
 	Session int64
@@ -89,6 +94,12 @@ type Service struct {
 	// X-Forwarded-For / X-Real-IP headers are believed (see ClientIP). Set
 	// it before serving requests; it is read without locking.
 	TrustedProxies []netip.Prefix
+
+	// TrustedPullNetworks lists client networks that may read and pull from
+	// any project — private ones included — without credentials
+	// (config access.trusted_pull_networks). Set it before serving requests;
+	// it is read without locking.
+	TrustedPullNetworks []netip.Prefix
 
 	mu    sync.Mutex
 	cache map[string]cacheEntry // sha256(client IP + authorization header) -> principal
@@ -401,6 +412,12 @@ func (s *Service) Can(ctx context.Context, p *Principal, project *store.Project,
 	if project.Public && readOnly {
 		return true
 	}
+	// Trusted-pull networks: an anonymous caller from a trusted client
+	// network (access.trusted_pull_networks) may read and pull from any
+	// project, private ones included. Never grants push or management.
+	if p.TrustedPull && readOnly {
+		return true
+	}
 	// Internal projects (GitLab-style "internal"): every signed-in user may
 	// read and pull without membership. Robots keep their own rules: a
 	// project robot reaches its own project (plus read/pull on internal
@@ -589,6 +606,12 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"errors":[{"code":"UNAUTHORIZED","message":"invalid credentials"}],"error":"invalid credentials"}`))
 			return
+		}
+		// An anonymous caller from a trusted-pull network may read and pull
+		// private projects (access.trusted_pull_networks). Never elevate an
+		// authenticated principal: the shortcut is for credential-less pulls.
+		if p.Kind == KindAnonymous && s.inTrustedPull(r) {
+			p = &Principal{Kind: KindAnonymous, Name: "anonymous", TrustedPull: true}
 		}
 		next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), p)))
 	})
