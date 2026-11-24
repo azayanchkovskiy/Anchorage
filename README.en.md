@@ -8,7 +8,7 @@ A unified artifact registry for **Docker/OCI images** and **PHP (Composer)**, **
 **Python (PyPI)** and **Node.js (npm, Vue included)** packages — metadata in SQLite or
 PostgreSQL, content on the filesystem, **S3** (AWS, MinIO, any S3-compatible store), SMB or NFS.
 
-Current version — **v0.4.3**. What's new — [CHANGELOG.md](CHANGELOG.md); overview for managers and engineers —
+Current version — **v0.5.0**. What's new — [CHANGELOG.md](CHANGELOG.md); overview for managers and engineers —
 [docs/en/ABOUT.md](docs/en/ABOUT.md).
 
 Official image on Docker Hub: [`azayanchkovskiy/anchorage`](https://hub.docker.com/r/azayanchkovskiy/anchorage)
@@ -51,6 +51,13 @@ Official image on Docker Hub: [`azayanchkovskiy/anchorage`](https://hub.docker.c
 - **Dashboard statistics** by day / week / month (downloads, uploads, errors), kept for 30 days.
 - Sign-in: local users, Keycloak and GitLab (OIDC), LDAP / AD; the web UI requires login
   (`ui.anonymous_browse` re-enables anonymous browsing), public artifacts download without login.
+- **Trusted networks for pulling private repositories without auth** (`access.trusted_pull_networks`):
+  requests from the listed subnets (CIDR) get anonymous `read`/`pull` even on private projects — handy for an
+  internal network and CI without handing out secrets; `push`, delete and management still require login.
+- **IP flood ban** (`limits.ban`): sliding windows (e.g. 5 and 10 minutes) each with its own threshold, a ban for
+  a configured duration, and a subnet whitelist; runs before authentication and replies `429 Too Many Requests`.
+  Off by default (mind shared NAT — keep it in the whitelist). Behind a reverse proxy it honors
+  `server.trusted_proxies`, and `/healthz` is never counted or banned.
 - Optional **Redis** for sessions and record caching; **PostgreSQL** for stateless deployments.
 - REST API `/api/v1`, search across all projects, audit log, built-in web UI in English and Russian.
 - "Wax seal" visual theme: an anchor on a red wax seal, light (parchment and ink) and dark themes, vulnerabilities
