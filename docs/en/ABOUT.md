@@ -111,6 +111,7 @@ which services and images use it; quotas and cleanup rules keep storage under co
 | PHP · Composer | `composer` (v2), Packagist proxy | `/repository/composer/<project>` |
 | Go | `go` (GOPROXY) | `/repository/go/<project>` |
 | Node.js · npm (including Vue) | `npm`, `yarn` (v1 and berry), `pnpm`, registry.npmjs.org proxy | `/repository/npm/<project>/` |
+| Terraform (modules) | `terraform` (Module Registry) | `<host>/<project>/<name>/<system>` |
 
 Step-by-step setup of every client: ["Connecting clients"](clients).
 

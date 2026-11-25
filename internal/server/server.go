@@ -29,6 +29,7 @@ import (
 	"anchorage/internal/packages/goproxy"
 	"anchorage/internal/packages/npm"
 	"anchorage/internal/packages/pypi"
+	"anchorage/internal/packages/terraform"
 	"anchorage/internal/ratelimit"
 	"anchorage/internal/registry/docker"
 	"anchorage/internal/scan"
@@ -196,6 +197,7 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, blobs storage
 		composer.New(d),
 		goproxy.New(d),
 		npm.New(d),
+		terraform.New(d),
 		sc,
 		storagecfg.NewModule(d, mgr),
 		ssoMod,

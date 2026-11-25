@@ -7,6 +7,19 @@
 
 ## [Не выпущено]
 
+## [v0.6.0] — 2026-11-26
+
+### Добавлено
+- **Реестр модулей Terraform** (Terraform Module Registry Protocol). Service discovery по
+  `GET /.well-known/terraform.json` (`{"modules.v1":"/repository/terraform/v1/modules/"}`), список версий
+  `GET /repository/terraform/v1/modules/{project}/{name}/{system}/versions`, отдача источника
+  `GET …/{version}/download` (`204` + заголовок `X-Terraform-Get` на tarball), сам архив
+  `GET …/{version}/archive.tar.gz`. Публикация и удаление версии — `PUT`/`DELETE …/{version}` (загрузка
+  `.tar.gz`, как у остальных форматов; версии неизменяемы). Namespace адреса модуля — это проект Anchorage
+  (`registry.example.com/<проект>/<name>/<system>`). Модули участвуют в правах, квотах, аудите, политике
+  скачивания и доверенных сетях наравне с другими форматами; приватный `terraform init` с доверенной сети
+  проходит без учётных данных. Провайдеры (Provider Registry) пока не поддерживаются.
+
 ## [v0.5.0] — 2026-11-22
 
 ### Добавлено

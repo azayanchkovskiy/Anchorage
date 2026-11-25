@@ -196,11 +196,12 @@ type Robot struct {
 
 // Artifact formats.
 const (
-	FormatDocker   = "docker"
-	FormatPyPI     = "pypi"
-	FormatComposer = "composer"
-	FormatGo       = "go"
-	FormatNpm      = "npm"
+	FormatDocker    = "docker"
+	FormatPyPI      = "pypi"
+	FormatComposer  = "composer"
+	FormatGo        = "go"
+	FormatNpm       = "npm"
+	FormatTerraform = "terraform"
 )
 
 // Artifact is one versioned unit: a docker manifest (Version = digest),

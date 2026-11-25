@@ -5,10 +5,10 @@
 # Anchorage
 
 A unified artifact registry for **Docker/OCI images** and **PHP (Composer)**, **Go (GOPROXY)**,
-**Python (PyPI)** and **Node.js (npm, Vue included)** packages — metadata in SQLite or
+**Python (PyPI)**, **Node.js (npm, Vue included)** packages and **Terraform (modules)** — metadata in SQLite or
 PostgreSQL, content on the filesystem, **S3** (AWS, MinIO, any S3-compatible store), SMB or NFS.
 
-Current version — **v0.5.0**. What's new — [CHANGELOG.md](CHANGELOG.md); overview for managers and engineers —
+Current version — **v0.6.0**. What's new — [CHANGELOG.md](CHANGELOG.md); overview for managers and engineers —
 [docs/en/ABOUT.md](docs/en/ABOUT.md).
 
 Official image on Docker Hub: [`azayanchkovskiy/anchorage`](https://hub.docker.com/r/azayanchkovskiy/anchorage)
@@ -40,6 +40,9 @@ Official image on Docker Hub: [`azayanchkovskiy/anchorage`](https://hub.docker.c
 - **PyPI** (twine upload, PEP 503/691 simple index, JSON API), **Composer v2** (packages.json, p2 metadata,
   dist zip), **Go module proxy** (list/info/mod/zip/@latest, upload), **npm registry** (npm / yarn v1 and berry /
   pnpm: publish, dist-tags, deprecate, unpublish, `npm login`, caching proxy for registry.npmjs.org, Vue package filter).
+- **Terraform (modules)** — the Module Registry Protocol: service discovery (`/.well-known/terraform.json`), list
+  versions, source hand-off (`X-Terraform-Get`), publish and delete a version; a module address is
+  `<host>/<project>/<name>/<system>`. Providers are not supported yet.
 - **Image import** from Docker Hub, GHCR, Quay, registry.k8s.io and others by URL — in the UI or via the API, with
   no docker on the user's machine (platform selection, sha256 verification, quotas, SSRF protection).
 - **Version watch** for images and packages, with notifications to project channels, security (global channels)

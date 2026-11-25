@@ -5,10 +5,10 @@
 # Anchorage
 
 Единый реестр артефактов: Docker/OCI-образы и пакеты
-**PHP (Composer)**, **Go (GOPROXY)**, **Python (PyPI)**, **Node.js (npm, включая Vue)** — метаданные в SQLite
+**PHP (Composer)**, **Go (GOPROXY)**, **Python (PyPI)**, **Node.js (npm, включая Vue)**, **Terraform (модули)** — метаданные в SQLite
 или PostgreSQL, содержимое в файловой системе, **S3** (AWS, MinIO, Yandex Object Storage, K2 и др.), SMB или NFS.
 
-Текущая версия — **v0.5.0**. Что нового — [CHANGELOG.md](CHANGELOG.md); обзор для менеджеров и инженеров —
+Текущая версия — **v0.6.0**. Что нового — [CHANGELOG.md](CHANGELOG.md); обзор для менеджеров и инженеров —
 [docs/ABOUT.md](docs/ABOUT.md).
 
 ## Интерфейс
@@ -37,6 +37,9 @@
 - **PyPI** (twine upload, PEP 503/691 simple index, JSON API), **Composer v2** (packages.json, p2-метаданные, dist zip),
   **Go module proxy** (list/info/mod/zip/@latest, upload), **npm registry** (npm / yarn v1 и berry / pnpm:
   publish, dist-tags, deprecate, unpublish, `npm login`, кэширующий прокси registry.npmjs.org, фильтр пакетов Vue).
+- **Terraform (модули)** — Module Registry Protocol: service discovery (`/.well-known/terraform.json`), список версий,
+  отдача источника (`X-Terraform-Get`), публикация и удаление версии; адрес модуля — `<хост>/<проект>/<name>/<system>`.
+  Провайдеры пока не поддерживаются.
 - **Импорт образов** из Docker Hub, GHCR, Quay, registry.k8s.io и др. по ссылке — в UI или через API, без docker
   на машине пользователя (выбор платформ, проверка sha256, квоты, защита от SSRF).
 - **Слежение за новыми версиями** образов и пакетов с уведомлениями в каналы проекта, ИБ (глобальные каналы) и

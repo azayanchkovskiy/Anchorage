@@ -56,6 +56,7 @@ const ECOSYSTEMS = [
   { id: 'go', title: 'Go', format: 'go' },
   { id: 'python', title: 'Python · PyPI', format: 'pypi' },
   { id: 'node', title: 'Node.js · npm', format: 'npm' },
+  { id: 'terraform', title: 'Terraform', format: 'terraform' },
 ];
 // Framework markers of npm packages (filter chips on the Node.js canvas).
 const FRAMEWORKS = { vue: 'Vue' };

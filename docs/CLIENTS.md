@@ -543,3 +543,48 @@ Anchorage, тарбол при первом скачивании проверя�
 Сканирование зависимостей: проверяются версии из `npm-shrinkwrap.json` / `package-lock.json` внутри тарбола и
 зависимости с точной версией. `npm publish` не кладёт `package-lock.json` в пакет — для полной проверки
 публикуйте `npm-shrinkwrap.json`.
+
+## 6. Terraform (модули)
+
+Anchorage реализует **Terraform Module Registry Protocol**. Адрес модуля — `<хост>/<проект>/<name>/<system>`,
+где `<проект>` это проект Anchorage (namespace), `<name>` — имя модуля, `<system>` — целевая система
+(`aws`, `gcp`, `yandex` и т. п.). Провайдеры (Provider Registry) пока не поддерживаются.
+
+### Использование модуля
+
+```hcl
+module "vpc" {
+  source  = "registry.example.com/myproj/vpc/aws"
+  version = "~> 1.0"
+}
+```
+
+`terraform init` сам находит реестр через `https://registry.example.com/.well-known/terraform.json`.
+
+Приватный проект требует входа — задайте токен в `~/.terraformrc` (или в `TF_TOKEN_registry_example_com`):
+
+```hcl
+credentials "registry.example.com" {
+  # "логин:пароль" пользователя или "robot$myproj+ci:<секрет>" робота с правом pull
+  token = "robot$myproj+ci:<секрет>"
+}
+```
+
+С доверенной сети (`access.trusted_pull_networks`) приватные модули тянутся вообще без токена.
+
+### Публикация версии
+
+Загрузка — это не часть протокола Terraform (он только на чтение); Anchorage принимает `.tar.gz` с
+содержимым модуля так же, как другие форматы. Версии неизменяемы.
+
+```bash
+# архив с файлами модуля (*.tf в корне архива)
+tar czf vpc-aws-1.0.0.tar.gz -C path/to/module .
+
+curl -u 'robot$myproj+ci:<секрет>' --data-binary @vpc-aws-1.0.0.tar.gz \
+  -X PUT https://registry.example.com/repository/terraform/v1/modules/myproj/vpc/aws/1.0.0
+# => 201 {"name":"vpc","system":"aws","version":"1.0.0"}
+```
+
+Версия — семантическая (`MAJOR.MINOR.PATCH`, без ведущей `v`). Удаление — `DELETE` того же адреса (право
+`delete`).

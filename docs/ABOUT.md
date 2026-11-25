@@ -104,6 +104,7 @@ Anchorage закрывает это одним сервисом: образы и
 | PHP · Composer | `composer` (v2), прокси Packagist | `/repository/composer/<проект>` |
 | Go | `go` (GOPROXY) | `/repository/go/<проект>` |
 | Node.js · npm (в том числе Vue) | `npm`, `yarn` (v1 и berry), `pnpm`, прокси registry.npmjs.org | `/repository/npm/<проект>/` |
+| Terraform (модули) | `terraform` (Module Registry) | `<хост>/<проект>/<name>/<system>` |
 
 Пошаговая настройка каждого клиента — [«Подключение клиентов»](clients).
 

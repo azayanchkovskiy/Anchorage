@@ -188,8 +188,9 @@ func TestEcosystemsCounts(t *testing.T) {
 		if code := e.do(c, "GET", "/api/v1/ecosystems", nil, &list); code != 200 {
 			t.Fatalf("ecosystems: %d", code)
 		}
-		if len(list) != 4 || list[3].ID != "node" || list[3].Format != "npm" || list[3].Title != "Node.js · npm" || list[0].ID != "php" || list[0].Title != "PHP · Composer" || list[0].Format != "composer" ||
-			list[1].ID != "go" || list[1].Format != "go" || list[2].ID != "python" || list[2].Title != "Python · PyPI" || list[2].Format != "pypi" {
+		if len(list) != 5 || list[3].ID != "node" || list[3].Format != "npm" || list[3].Title != "Node.js · npm" || list[0].ID != "php" || list[0].Title != "PHP · Composer" || list[0].Format != "composer" ||
+			list[1].ID != "go" || list[1].Format != "go" || list[2].ID != "python" || list[2].Title != "Python · PyPI" || list[2].Format != "pypi" ||
+			list[4].ID != "terraform" || list[4].Format != "terraform" || list[4].Title != "Terraform" {
 			t.Fatalf("ecosystems: %+v", list)
 		}
 		out := map[string]eco{}

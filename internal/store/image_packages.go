@@ -24,10 +24,11 @@ CREATE INDEX image_packages_name ON image_packages(ecosystem, name);
 
 // Package ecosystems (the Packages section of the UI groups by these).
 const (
-	EcosystemPHP    = "php"
-	EcosystemGo     = "go"
-	EcosystemPython = "python"
-	EcosystemNode   = "node"
+	EcosystemPHP       = "php"
+	EcosystemGo        = "go"
+	EcosystemPython    = "python"
+	EcosystemNode      = "node"
+	EcosystemTerraform = "terraform"
 )
 
 // Ecosystem describes a package ecosystem and its artifact format.
@@ -43,6 +44,7 @@ var Ecosystems = []Ecosystem{
 	{ID: EcosystemGo, Title: "Go", Format: FormatGo},
 	{ID: EcosystemPython, Title: "Python · PyPI", Format: FormatPyPI},
 	{ID: EcosystemNode, Title: "Node.js · npm", Format: FormatNpm},
+	{ID: EcosystemTerraform, Title: "Terraform", Format: FormatTerraform},
 }
 
 // EcosystemByID returns the ecosystem with id (ok false if unknown).

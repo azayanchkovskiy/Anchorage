@@ -545,3 +545,49 @@ package (`npm unpublish <name> --force`) for the name to be proxied again.
 Dependency scanning: the versions from `npm-shrinkwrap.json` / `package-lock.json` inside the tarball and the
 dependencies with an exact version are checked. `npm publish` does not put `package-lock.json` into the package —
 publish an `npm-shrinkwrap.json` for a full check.
+
+## 6. Terraform (modules)
+
+Anchorage implements the **Terraform Module Registry Protocol**. A module address is
+`<host>/<project>/<name>/<system>`, where `<project>` is the Anchorage project (the namespace), `<name>` is the
+module name and `<system>` is the target system (`aws`, `gcp`, `yandex`, etc.). Providers (the Provider Registry)
+are not supported yet.
+
+### Using a module
+
+```hcl
+module "vpc" {
+  source  = "registry.example.com/myproj/vpc/aws"
+  version = "~> 1.0"
+}
+```
+
+`terraform init` discovers the registry through `https://registry.example.com/.well-known/terraform.json`.
+
+A private project requires a login — set a token in `~/.terraformrc` (or `TF_TOKEN_registry_example_com`):
+
+```hcl
+credentials "registry.example.com" {
+  # a user's "login:password" or a robot's "robot$myproj+ci:<secret>" with the pull right
+  token = "robot$myproj+ci:<secret>"
+}
+```
+
+From a trusted network (`access.trusted_pull_networks`) private modules are pulled without any token.
+
+### Publishing a version
+
+Uploading is not part of the Terraform protocol (it is read-only); Anchorage accepts a `.tar.gz` with the module
+contents just like the other formats. Versions are immutable.
+
+```bash
+# an archive with the module files (*.tf at the archive root)
+tar czf vpc-aws-1.0.0.tar.gz -C path/to/module .
+
+curl -u 'robot$myproj+ci:<secret>' --data-binary @vpc-aws-1.0.0.tar.gz \
+  -X PUT https://registry.example.com/repository/terraform/v1/modules/myproj/vpc/aws/1.0.0
+# => 201 {"name":"vpc","system":"aws","version":"1.0.0"}
+```
+
+The version is semantic (`MAJOR.MINOR.PATCH`, no leading `v`). Deletion is a `DELETE` of the same address (the
+`delete` right).
