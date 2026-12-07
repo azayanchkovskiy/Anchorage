@@ -21,6 +21,10 @@ CREATE TABLE project_lifecycle (
   updated_at TIMESTAMP NOT NULL
 );
 `)
+	// Migration 506: tag-scoped rotation (include_tags). Empty = whole project.
+	RegisterMigration(506, "ops_project_lifecycle_include_tags", `
+ALTER TABLE project_lifecycle ADD COLUMN include_tags TEXT NOT NULL DEFAULT '[]';
+`)
 }
 
 // Project lifecycle modes.
@@ -31,14 +35,15 @@ const (
 )
 
 // ProjectLifecycle is the stored lifecycle setting of a project. KeepDays,
-// KeepMin and ExcludeTags are used in custom mode (and kept in the others,
-// so switching back restores them).
+// KeepMin, ExcludeTags and IncludeTags are used in custom mode (and kept in
+// the others, so switching back restores them).
 type ProjectLifecycle struct {
 	ProjectID   int64    `json:"-"`
 	Mode        string   `json:"mode"`
 	KeepDays    int      `json:"keep_days"`
 	KeepMin     int      `json:"keep_min"`
 	ExcludeTags []string `json:"exclude_tags"`
+	IncludeTags []string `json:"include_tags"`
 }
 
 // ValidLifecycleMode reports whether m is a known mode.
@@ -49,7 +54,7 @@ func ValidLifecycleMode(m string) bool {
 // Policy returns the custom values as a policy (Enabled = custom mode).
 func (l *ProjectLifecycle) Policy() LifecyclePolicy {
 	return LifecyclePolicy{Enabled: l.Mode == LifecycleCustom, KeepDays: l.KeepDays, KeepMin: l.KeepMin,
-		ExcludeTags: append([]string{}, l.ExcludeTags...)}
+		ExcludeTags: append([]string{}, l.ExcludeTags...), IncludeTags: append([]string{}, l.IncludeTags...)}
 }
 
 // Effective resolves the policy that applies to the project given the
@@ -65,6 +70,7 @@ func (l *ProjectLifecycle) Effective(global LifecyclePolicy) LifecyclePolicy {
 	}
 	g := global
 	g.ExcludeTags = append([]string{}, global.ExcludeTags...)
+	g.IncludeTags = append([]string{}, global.IncludeTags...)
 	return g
 }
 
@@ -72,18 +78,21 @@ func (l *ProjectLifecycle) Effective(global LifecyclePolicy) LifecyclePolicy {
 // inherits, with the values of the global default prefilled.
 func (s *Store) ProjectLifecycle(ctx context.Context, projectID int64, global LifecyclePolicy) (*ProjectLifecycle, error) {
 	l := &ProjectLifecycle{ProjectID: projectID}
-	var tags string
-	err := s.DB.QueryRowContext(ctx, `SELECT mode, keep_days, keep_min, exclude_tags FROM project_lifecycle WHERE project_id=?`, projectID).
-		Scan(&l.Mode, &l.KeepDays, &l.KeepMin, &tags)
+	var tags, include string
+	err := s.DB.QueryRowContext(ctx, `SELECT mode, keep_days, keep_min, exclude_tags, include_tags FROM project_lifecycle WHERE project_id=?`, projectID).
+		Scan(&l.Mode, &l.KeepDays, &l.KeepMin, &tags, &include)
 	if errors.Is(err, sql.ErrNoRows) {
 		return &ProjectLifecycle{ProjectID: projectID, Mode: LifecycleInherit, KeepDays: global.KeepDays, KeepMin: global.KeepMin,
-			ExcludeTags: append([]string{}, global.ExcludeTags...)}, nil
+			ExcludeTags: append([]string{}, global.ExcludeTags...), IncludeTags: append([]string{}, global.IncludeTags...)}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
 	if json.Unmarshal([]byte(tags), &l.ExcludeTags) != nil || l.ExcludeTags == nil {
 		l.ExcludeTags = []string{}
+	}
+	if json.Unmarshal([]byte(include), &l.IncludeTags) != nil || l.IncludeTags == nil {
+		l.IncludeTags = []string{}
 	}
 	return l, nil
 }
@@ -97,12 +106,13 @@ func (s *Store) SetProjectLifecycle(ctx context.Context, l *ProjectLifecycle) er
 	if err := p.Validate(); err != nil {
 		return err
 	}
-	l.ExcludeTags = p.ExcludeTags
+	l.ExcludeTags, l.IncludeTags = p.ExcludeTags, p.IncludeTags
 	tags, _ := json.Marshal(l.ExcludeTags)
-	_, err := s.DB.ExecContext(ctx, `INSERT INTO project_lifecycle(project_id,mode,keep_days,keep_min,exclude_tags,updated_at) VALUES(?,?,?,?,?,?)
+	include, _ := json.Marshal(l.IncludeTags)
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO project_lifecycle(project_id,mode,keep_days,keep_min,exclude_tags,include_tags,updated_at) VALUES(?,?,?,?,?,?,?)
 		ON CONFLICT(project_id) DO UPDATE SET mode=excluded.mode, keep_days=excluded.keep_days, keep_min=excluded.keep_min,
-		  exclude_tags=excluded.exclude_tags, updated_at=excluded.updated_at`,
-		l.ProjectID, l.Mode, l.KeepDays, l.KeepMin, string(tags), now())
+		  exclude_tags=excluded.exclude_tags, include_tags=excluded.include_tags, updated_at=excluded.updated_at`,
+		l.ProjectID, l.Mode, l.KeepDays, l.KeepMin, string(tags), string(include), now())
 	return err
 }
 

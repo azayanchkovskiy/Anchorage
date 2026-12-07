@@ -67,6 +67,8 @@ function lifecycleSentence(p) {
     s = t('Удаляем все образы, кроме {min} {munit} в каждом репозитории', { min, munit: plural(min, 'последнего', 'последних', 'последних') });
   }
   if (tags.length) s += t('; теги {tags} не трогаем', { tags: tags.join(', ') });
+  const inc = normTags(p.include_tags);
+  if (inc.length) s += t('; только образы с тегами {tags}', { tags: inc.join(', ') });
   return s;
 }
 
@@ -82,10 +84,14 @@ function validateLifecycle(raw) {
   if (enabled && !days.error && !min.error && !days.value && !min.value) {
     errors.keep_days = t('Задайте срок хранения или минимум образов');
   }
+  const tagRe = /^[A-Za-z0-9_.*?-]{1,128}$/;
   const tags = normTags(raw.exclude_tags);
-  const bad = tags.find((x) => !/^[A-Za-z0-9_.*?-]{1,128}$/.test(x));
-  if (bad) errors.exclude_tags = t('Недопустимый тег «{tag}»: буквы, цифры, «.», «_», «-» и маски * ?', { tag: bad });
-  return { errors, body: { enabled, keep_days: days.value || 0, keep_min: min.value || 0, exclude_tags: tags } };
+  const badEx = tags.find((x) => !tagRe.test(x));
+  if (badEx) errors.exclude_tags = t('Недопустимый тег «{tag}»: буквы, цифры, «.», «_», «-» и маски * ?', { tag: badEx });
+  const include = normTags(raw.include_tags);
+  const badIn = include.find((x) => !tagRe.test(x));
+  if (badIn) errors.include_tags = t('Недопустимый тег «{tag}»: буквы, цифры, «.», «_», «-» и маски * ?', { tag: badIn });
+  return { errors, body: { enabled, keep_days: days.value || 0, keep_min: min.value || 0, exclude_tags: tags, include_tags: include } };
 }
 
 // validateSettings: raw global settings (input strings) -> {errors, body}.
@@ -342,11 +348,15 @@ function numInput(id, value, min, max) {
 }
 
 // tagsInput: chips with a remove button + a text field (Enter, comma or
-// space adds). value() returns the list.
-function tagsInput(id, initial, onChange) {
+// space adds). value() returns the list. opts.listLabel / opts.placeholder
+// customize the wording (default: the "exclude" phrasing).
+function tagsInput(id, initial, onChange, opts) {
+  opts = opts || {};
+  const listLabel = opts.listLabel || t('Исключённые теги');
+  const placeholder = opts.placeholder || t('например latest, release-*');
   let tags = normTags(initial);
-  const list = h('ul', { class: 'tag-chips', 'aria-label': t('Исключённые теги') });
-  const input = h('input', { id, type: 'text', placeholder: tags.length ? t('ещё тег…') : t('например latest, release-*'), autocomplete: 'off', spellcheck: 'false' });
+  const list = h('ul', { class: 'tag-chips', 'aria-label': listLabel });
+  const input = h('input', { id, type: 'text', placeholder: tags.length ? t('ещё тег…') : placeholder, autocomplete: 'off', spellcheck: 'false' });
   const draw = () => {
     clear(list);
     tags.forEach((tag, i) => {
@@ -354,7 +364,7 @@ function tagsInput(id, initial, onChange) {
       rm.addEventListener('click', () => { tags.splice(i, 1); draw(); onChange && onChange(); input.focus(); });
       list.append(h('li', { class: 'tag-chip' }, h('span', { class: 'mono' }, tag), rm));
     });
-    input.placeholder = tags.length ? t('ещё тег…') : t('например latest, release-*');
+    input.placeholder = tags.length ? t('ещё тег…') : placeholder;
   };
   const commit = () => {
     const parts = input.value.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
@@ -397,29 +407,34 @@ function scoreControl(id, value, onChange) {
 function lifecycleFields(initial, opts) {
   opts = opts || {};
   const p = initial || {};
-  const ids = { en: uid('lc'), days: uid('lc'), min: uid('lc'), tags: uid('lc') };
+  const ids = { en: uid('lc'), days: uid('lc'), min: uid('lc'), tags: uid('lc'), inc: uid('lc') };
   const sentence = h('p', { class: 'lc-sentence', 'aria-live': 'polite' });
   const enabled = h('input', { type: 'checkbox', id: ids.en, checked: opts.withEnabled ? !!p.enabled : true });
   const days = fieldBox(ids.days, t('Хранить, дней'), numInput(ids.days, p.keep_days ?? 90, 0, LIMITS.keep_days[1]), t('Образы старше этого срока удаляются. 0 — без ограничения по возрасту.'));
   const min = fieldBox(ids.min, t('Оставлять минимум'), numInput(ids.min, p.keep_min ?? 10, 0, LIMITS.keep_min[1]), t('Сколько последних образов всегда остаётся в каждом репозитории, даже старых.'));
-  const read = () => ({ enabled: opts.withEnabled ? enabled.checked : true, keep_days: days.control.value, keep_min: min.control.value, exclude_tags: tagsCtl ? tagsCtl.value() : [] });
+  const read = () => ({ enabled: opts.withEnabled ? enabled.checked : true, keep_days: days.control.value, keep_min: min.control.value,
+    exclude_tags: tagsCtl ? tagsCtl.value() : [], include_tags: incCtl ? incCtl.value() : [] });
   const update = () => {
     const v = validateLifecycle(read());
     sentence.textContent = lifecycleSentence(v.body);
     body.classList.toggle('lc-off', opts.withEnabled ? !enabled.checked : false);
     if (opts.onChange) opts.onChange();
   };
+  const incCtl = tagsInput(ids.inc, p.include_tags || [], update,
+    { listLabel: t('Теги для ротации'), placeholder: t('например *dev*, team-dev*') });
+  const incBox = fieldBox(ids.inc, t('Ротировать только теги'), incCtl.input,
+    t('Если задано, очистка затрагивает только образы с этими тегами (например *dev*), остальные не трогаются. Пусто — вся политика применяется ко всему проекту. Маски: * и ?.'), incCtl.el);
   const tagsCtl = tagsInput(ids.tags, p.exclude_tags || ['latest'], update);
   const tagsBox = fieldBox(ids.tags, t('Не трогать теги'), tagsCtl.input, t('Образы с этими тегами не удаляются никогда. Маски: * и ?. Enter или запятая добавляет тег.'), tagsCtl.el);
   const body = h('div', { class: 'lc-body' },
-    h('div', { class: 'form-grid' }, days.el, min.el), tagsBox.el, sentence);
+    h('div', { class: 'form-grid' }, days.el, min.el), incBox.el, tagsBox.el, sentence);
   for (const el of [enabled, days.control, min.control]) { el.addEventListener('input', update); el.addEventListener('change', update); }
   update();
   const el = h('div', { class: 'lc-fields' },
     opts.withEnabled ? h('label', { class: 'check switch', for: ids.en }, enabled, t('Удалять старые образы автоматически')) : null, body);
   return {
     el, read, sentence,
-    fields: { 'keep_days': days, 'keep_min': min, 'exclude_tags': tagsBox },
+    fields: { 'keep_days': days, 'keep_min': min, 'exclude_tags': tagsBox, 'include_tags': incBox },
   };
 }
 
@@ -464,7 +479,7 @@ async function viewAdminSettings(ctx) {
   const fAudit = ret(ids.audit, 'audit_retention_days', t('Журнал аудита, дней'), t('Записи о действиях и входах старше срока удаляются. 0 — хранить всегда.'));
   const fScan = ret(ids.scan, 'scan_report_retention_days', t('Отчёты сканирования, дней'), t('Старые отчёты удаляются; последний успешный отчёт каждого артефакта остаётся всегда. 0 — хранить всегда.'));
   const fNotif = ret(ids.notif, 'notification_log_retention_days', t('Журнал уведомлений, дней'), t('История отправки уведомлений. 0 — хранить всегда.'));
-  const lcDef = Object.assign({ enabled: false, keep_days: 90, keep_min: 10, exclude_tags: ['latest'] }, s.lifecycle_default || {});
+  const lcDef = Object.assign({ enabled: false, keep_days: 90, keep_min: 10, exclude_tags: ['latest'], include_tags: [] }, s.lifecycle_default || {});
   let ready = false;
   const dirtyNote = h('p', { class: 'hint warn-note', hidden: true }, t('Есть несохранённые изменения: проверка и запуск используют сохранённые настройки.'));
   const markDirty = () => { dirtyNote.hidden = false; };
@@ -480,7 +495,7 @@ async function viewAdminSettings(ctx) {
   const fields = {
     audit_retention_days: fAudit, scan_report_retention_days: fScan, notification_log_retention_days: fNotif,
     lifecycle_interval_hours: fIv, 'lifecycle_default.keep_days': lc.fields.keep_days, 'lifecycle_default.keep_min': lc.fields.keep_min,
-    'lifecycle_default.exclude_tags': lc.fields.exclude_tags,
+    'lifecycle_default.exclude_tags': lc.fields.exclude_tags, 'lifecycle_default.include_tags': lc.fields.include_tags,
     robot_name_prefix: rbt.fields.robot_name_prefix, robot_name_separator: rbt.fields.robot_name_separator,
   };
   const err = formErrorBox();
@@ -895,6 +910,7 @@ function lifecycleSection(p, kind) {
     const custom = lifecycleFields({
       enabled: true, keep_days: seed.keep_days ?? 90, keep_min: seed.keep_min ?? 10,
       exclude_tags: Array.isArray(seed.exclude_tags) ? seed.exclude_tags : ['latest'],
+      include_tags: Array.isArray(seed.include_tags) ? seed.include_tags : [],
     });
     const effBox = h('div', { class: 'lc-eff' });
     // source: from the server, or derived from the saved mode.
@@ -919,7 +935,7 @@ function lifecycleSection(p, kind) {
     const body = () => {
       if (mode !== 'custom') return { body: { mode }, errors: {} };
       const v = validateLifecycle(custom.read());
-      return { errors: v.errors, body: { mode, keep_days: v.body.keep_days, keep_min: v.body.keep_min, exclude_tags: v.body.exclude_tags } };
+      return { errors: v.errors, body: { mode, keep_days: v.body.keep_days, keep_min: v.body.keep_min, exclude_tags: v.body.exclude_tags, include_tags: v.body.include_tags } };
     };
     prev.addEventListener('click', async () => {
       const b = body();

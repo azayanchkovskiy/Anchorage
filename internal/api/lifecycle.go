@@ -41,6 +41,7 @@ type lifecycleInput struct {
 	KeepDays    *int      `json:"keep_days"`
 	KeepMin     *int      `json:"keep_min"`
 	ExcludeTags *[]string `json:"exclude_tags"`
+	IncludeTags *[]string `json:"include_tags"`
 	// Read-only fields of the GET response are accepted and ignored, so a
 	// client can send back what it received.
 	Effective json.RawMessage `json:"effective"`
@@ -59,6 +60,9 @@ func (in *lifecycleInput) apply(pl *store.ProjectLifecycle) {
 	}
 	if in.ExcludeTags != nil {
 		pl.ExcludeTags = *in.ExcludeTags
+	}
+	if in.IncludeTags != nil {
+		pl.IncludeTags = *in.IncludeTags
 	}
 }
 
@@ -92,7 +96,7 @@ func (m *Module) putLifecycle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m.audit(r, &proj.ID, "update_lifecycle", "project:"+proj.Name,
-		fmt.Sprintf("mode=%s keep_days=%d keep_min=%d exclude_tags=%v", pl.Mode, pl.KeepDays, pl.KeepMin, pl.ExcludeTags))
+		fmt.Sprintf("mode=%s keep_days=%d keep_min=%d exclude_tags=%v include_tags=%v", pl.Mode, pl.KeepDays, pl.KeepMin, pl.ExcludeTags, pl.IncludeTags))
 	app.WriteJSON(w, http.StatusOK, newLifecycleView(pl, set.LifecycleDefault))
 }
 
@@ -134,7 +138,7 @@ func (m *Module) previewLifecycle(w http.ResponseWriter, r *http.Request) {
 			badRequest(w, err.Error())
 			return
 		}
-		pl.ExcludeTags = p.ExcludeTags
+		pl.ExcludeTags, pl.IncludeTags = p.ExcludeTags, p.IncludeTags
 	}
 	pol := pl.Effective(set.LifecycleDefault)
 	plan, err := lifecycle.Preview(r.Context(), m.d.Store, proj.ID, pol)
@@ -144,6 +148,9 @@ func (m *Module) previewLifecycle(w http.ResponseWriter, r *http.Request) {
 	}
 	if pol.ExcludeTags == nil {
 		pol.ExcludeTags = []string{}
+	}
+	if pol.IncludeTags == nil {
+		pol.IncludeTags = []string{}
 	}
 	app.WriteJSON(w, http.StatusOK, map[string]any{
 		"enabled": pol.Enabled, "policy": pol,

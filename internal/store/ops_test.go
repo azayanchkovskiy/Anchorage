@@ -88,20 +88,22 @@ func TestProjectLifecycleInheritAndEffective(t *testing.T) {
 	if err := s.CreateProject(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	global := LifecyclePolicy{Enabled: true, KeepDays: 7, KeepMin: 2, ExcludeTags: []string{"latest"}}
+	global := LifecyclePolicy{Enabled: true, KeepDays: 7, KeepMin: 2, ExcludeTags: []string{"latest"}, IncludeTags: []string{"*dev*"}}
 	pl, err := s.ProjectLifecycle(ctx, p.ID, global)
 	if err != nil || pl.Mode != LifecycleInherit || pl.KeepDays != 7 {
 		t.Fatalf("default: %+v %v", pl, err)
 	}
-	if eff := pl.Effective(global); !eff.Enabled || eff.KeepDays != 7 {
+	if eff := pl.Effective(global); !eff.Enabled || eff.KeepDays != 7 || len(eff.IncludeTags) != 1 || eff.IncludeTags[0] != "*dev*" {
 		t.Fatalf("inherit effective: %+v", eff)
 	}
-	pl.Mode, pl.KeepDays, pl.KeepMin, pl.ExcludeTags = LifecycleCustom, 30, 5, []string{"prod-*"}
+	pl.Mode, pl.KeepDays, pl.KeepMin = LifecycleCustom, 30, 5
+	pl.ExcludeTags, pl.IncludeTags = []string{"prod-*"}, []string{"team-dev*", "*dev*"}
 	if err := s.SetProjectLifecycle(ctx, pl); err != nil {
 		t.Fatal(err)
 	}
 	pl, _ = s.ProjectLifecycle(ctx, p.ID, global)
-	if eff := pl.Effective(global); !eff.Enabled || eff.KeepDays != 30 || eff.KeepMin != 5 || eff.ExcludeTags[0] != "prod-*" {
+	if eff := pl.Effective(global); !eff.Enabled || eff.KeepDays != 30 || eff.KeepMin != 5 || eff.ExcludeTags[0] != "prod-*" ||
+		strings.Join(eff.IncludeTags, ",") != "team-dev*,*dev*" {
 		t.Fatalf("custom effective: %+v", eff)
 	}
 	pl.Mode = LifecycleDisabled

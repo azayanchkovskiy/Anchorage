@@ -140,6 +140,14 @@ func TestLifecycleAPI(t *testing.T) {
 	if len(pv.Delete) != 2 {
 		t.Fatalf("preview override: %+v", pv)
 	}
+	// include_tags scopes the rule: only the "1.*" image is a candidate, so the
+	// "latest" one and the untagged one are kept even with no exclusions.
+	e.do(alice, "POST", "/api/v1/projects/team/lifecycle/preview",
+		map[string]any{"include_tags": []string{"1.*"}, "exclude_tags": []string{}, "keep_min": 0}, &pv)
+	if len(pv.Delete) != 1 || pv.Delete[0].Digest != "sha256:o1" || pv.Keep != 2 {
+		t.Fatalf("preview include scope: %+v", pv)
+	}
+	e.expect(alice, "PUT", "/api/v1/projects/team/lifecycle", map[string]any{"include_tags": []string{"bad tag"}}, 400)
 	e.expect(bob, "POST", "/api/v1/projects/team/lifecycle/preview", nil, 403)
 
 	// Admin run: dry run changes nothing, then a real run deletes.

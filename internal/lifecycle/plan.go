@@ -5,7 +5,12 @@
 // Image rule, per repository of a project: manifests whose last push is
 // older than keep_days are deleted, but the keep_min newest manifests of
 // the repository are always kept, and a manifest with a tag matching one of
-// exclude_tags ("*" wildcard) is never deleted. Child manifests of an image
+// exclude_tags ("*" wildcard) is never deleted. When include_tags is set the
+// rule is scoped to it: only manifests with a tag matching one of those
+// patterns are candidates (keep_days/keep_min/exclude_tags then apply within
+// that subset), so a policy can rotate just the "*dev*" images and leave the
+// rest untouched; an empty include_tags means the whole project. Child
+// manifests of an image
 // index are never ranked: they go with their index (only when untagged and
 // not used by a kept index), so a kept index keeps all its platforms; Apply
 // deletes them explicitly after their parents (the database trigger removes
@@ -127,8 +132,8 @@ func (n *node) nesting() int {
 	return n.depth
 }
 
-// Excluded reports whether any tag matches one of the patterns.
-func Excluded(tags, patterns []string) bool {
+// matchAny reports whether any tag matches one of the patterns.
+func matchAny(tags, patterns []string) bool {
 	for _, t := range tags {
 		for _, p := range patterns {
 			if store.MatchTagPattern(p, t) {
@@ -137,6 +142,17 @@ func Excluded(tags, patterns []string) bool {
 		}
 	}
 	return false
+}
+
+// Excluded reports whether any tag matches one of the patterns.
+func Excluded(tags, patterns []string) bool { return matchAny(tags, patterns) }
+
+// inScope reports whether a top-level manifest with these tags is within the
+// rule's rotation scope: everything when IncludeTags is empty, otherwise only
+// manifests with a tag matching one of the include patterns. A manifest out of
+// scope is never ranked and never deleted.
+func inScope(tags, include []string) bool {
+	return len(include) == 0 || matchAny(tags, include)
 }
 
 // Compute applies policy p (its Enabled flag is ignored) to all docker
@@ -184,10 +200,11 @@ func Compute(all []*store.LifecycleManifest, p store.LifecyclePolicy, now time.T
 				}
 			}
 		}
-		// Ranked manifests: neither index children nor referrers.
+		// Ranked manifests: neither index children nor referrers, and within
+		// the rotation scope (IncludeTags). Out-of-scope manifests are kept.
 		var ranked []*node
 		for _, n := range ns {
-			if !n.child && !n.referrer() {
+			if !n.child && !n.referrer() && inScope(n.m.Tags, p.IncludeTags) {
 				ranked = append(ranked, n)
 			}
 		}

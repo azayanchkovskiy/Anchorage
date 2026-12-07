@@ -1191,7 +1191,7 @@ curl -s -u alice:ПАРОЛЬ "$A/api/v1/audit?project=team&action=lifecycle_del
 
 ```json
 {"audit_retention_days":365,"scan_report_retention_days":180,"notification_log_retention_days":90,
- "lifecycle_default":{"enabled":false,"keep_days":90,"keep_min":10,"exclude_tags":["latest"]},
+ "lifecycle_default":{"enabled":false,"keep_days":90,"keep_min":10,"exclude_tags":["latest"],"include_tags":[]},
  "lifecycle_interval_hours":24,"ui_language":"ru","robot_name_prefix":"robot$","robot_name_separator":"+"}
 ```
 
@@ -1284,6 +1284,11 @@ curl -s -u admin:ПАРОЛЬ -X PUT $A/api/v1/projects/likezaim67/limits -H 'Co
    удаляется вместе с ним, если ни один его тег не подходит под `exclude_tags` (сам тег cosign не защищает).
    Если субъекта в репозитории нет, манифест ранжируется как обычный.
 
+Если задан `include_tags` (те же шаблоны, что и у `exclude_tags`), правило охватывает **только** манифесты,
+у которых есть тег под одним из шаблонов (например `*dev*`, `team-dev*`) — ротация выбранных образов; все
+прочие, включая манифесты без тегов, не трогаются, а `keep_days`, `keep_min` и `exclude_tags` действуют внутри
+этого подмножества. Пустой `include_tags` — правило охватывает весь проект.
+
 Удаление идёт тем же путём, что `DELETE /v2/<name>/manifests/<digest>`: удаляются строка артефакта, его теги,
 отчёты сканирования и ссылки на блобы; каждый манифест верхнего уровня пишется в аудит как `lifecycle_delete`,
 итог — `lifecycle_run` («удалено манифестов: N (с дочерними: M)»). Место в
@@ -1292,23 +1297,23 @@ curl -s -u admin:ПАРОЛЬ -X PUT $A/api/v1/projects/likezaim67/limits -H 'Co
 
 ### `GET /api/v1/projects/{name}/lifecycle` (`settings`)
 ```json
-{"mode":"inherit","keep_days":90,"keep_min":10,"exclude_tags":["latest"],
- "effective":{"enabled":false,"keep_days":90,"keep_min":10,"exclude_tags":["latest"]},
- "global":{"enabled":false,"keep_days":90,"keep_min":10,"exclude_tags":["latest"]}}
+{"mode":"inherit","keep_days":90,"keep_min":10,"exclude_tags":["latest"],"include_tags":[],
+ "effective":{"enabled":false,"keep_days":90,"keep_min":10,"exclude_tags":["latest"],"include_tags":[]},
+ "global":{"enabled":false,"keep_days":90,"keep_min":10,"exclude_tags":["latest"],"include_tags":[]}}
 ```
 `mode`: `inherit` — действует `lifecycle_default` из глобальных настроек; `custom` — свои значения проекта
 (включено); `disabled` — в проекте ничего не удаляется. `effective` — итоговое правило, `global` — текущее
 глобальное. Свои значения сохраняются и при `inherit` / `disabled`.
 
 ### `PUT /api/v1/projects/{name}/lifecycle` (`settings`)
-Частичное обновление `{mode?, keep_days?, keep_min?, exclude_tags?}` (поля `effective` / `global` можно
+Частичное обновление `{mode?, keep_days?, keep_min?, exclude_tags?, include_tags?}` (поля `effective` / `global` можно
 прислать обратно — они игнорируются). Ответ — как у `GET`. Ошибки проверки → `400`.
 
 ### `POST /api/v1/projects/{name}/lifecycle/preview` (`settings`)
-Что удалит правило сейчас. Тело необязательно; если передать `{mode?, keep_days?, keep_min?, exclude_tags?}`,
+Что удалит правило сейчас. Тело необязательно; если передать `{mode?, keep_days?, keep_min?, exclude_tags?, include_tags?}`,
 расчёт идёт по этим (ещё не сохранённым) значениям.
 ```json
-{"enabled":true,"policy":{"enabled":true,"keep_days":30,"keep_min":1,"exclude_tags":["latest"]},
+{"enabled":true,"policy":{"enabled":true,"keep_days":30,"keep_min":1,"exclude_tags":["latest"],"include_tags":["*dev*"]},
  "delete":[{"repository":"app","digest":"sha256:…","tags":["1.0"],"pushed_at":"2026-03-01T10:00:00Z","size":31457280},
            {"repository":"app","digest":"sha256:…","tags":[],"pushed_at":"…","size":1024,"child":true}],
  "keep":12,"freed_bytes":28311552}

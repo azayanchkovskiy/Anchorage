@@ -1073,21 +1073,27 @@ eq(lifecycleSentence({ enabled: true, keep_days: 0, keep_min: 1 }), 'Удаля�
 eq(lifecycleSentence({ enabled: false, keep_days: 90 }), 'Автоматическая очистка выключена — образы не удаляются', 'disabled');
 eq(lifecycleSentence(null), 'Автоматическая очистка выключена — образы не удаляются', 'null');
 eq(lifecycleSentence({ enabled: true, keep_days: 0, keep_min: 0 }), 'Срок хранения и минимум не заданы — политика ничего не удаляет', 'nothing set');
+eq(lifecycleSentence({ enabled: true, keep_days: 30, keep_min: 0, exclude_tags: ['latest'], include_tags: ['*dev*', 'team-dev*'] }),
+  'Удаляем образы старше 30 дней; теги latest не трогаем; только образы с тегами *dev*, team-dev*', 'include scope sentence');
 
 const good = { audit_retention_days: '365', scan_report_retention_days: '0', notification_log_retention_days: '', lifecycle_interval_hours: '24',
-  lifecycle_default: { enabled: true, keep_days: '90', keep_min: '10', exclude_tags: ['latest', 'release-*'] } };
+  lifecycle_default: { enabled: true, keep_days: '90', keep_min: '10', exclude_tags: ['latest', 'release-*'], include_tags: ['*dev*'] } };
 const v = validateSettings(good);
 eq(v.errors, {}, 'valid settings');
 eq(v.body, { audit_retention_days: 365, scan_report_retention_days: 0, notification_log_retention_days: 0, lifecycle_interval_hours: 24,
-  lifecycle_default: { enabled: true, keep_days: 90, keep_min: 10, exclude_tags: ['latest', 'release-*'] } }, 'settings body');
+  lifecycle_default: { enabled: true, keep_days: 90, keep_min: 10, exclude_tags: ['latest', 'release-*'], include_tags: ['*dev*'] } }, 'settings body');
 const bad = validateSettings({ audit_retention_days: '-1', scan_report_retention_days: '1.5', notification_log_retention_days: 'abc', lifecycle_interval_hours: '0',
-  lifecycle_default: { enabled: true, keep_days: '0', keep_min: '0', exclude_tags: ['a b'] } });
-eq(Object.keys(bad.errors).sort(), ['audit_retention_days', 'lifecycle_default.exclude_tags', 'lifecycle_default.keep_days', 'lifecycle_interval_hours',
+  lifecycle_default: { enabled: true, keep_days: '0', keep_min: '0', exclude_tags: ['a b'], include_tags: ['x y'] } });
+eq(Object.keys(bad.errors).sort(), ['audit_retention_days', 'lifecycle_default.exclude_tags', 'lifecycle_default.include_tags', 'lifecycle_default.keep_days', 'lifecycle_interval_hours',
   'notification_log_retention_days', 'scan_report_retention_days'], 'invalid settings');
 eq(validateSettings(Object.assign({}, good, { lifecycle_interval_hours: '' })).errors.lifecycle_interval_hours, 'Укажите значение', 'interval required');
 eq(validateSettings(Object.assign({}, good, { audit_retention_days: '36501' })).errors.audit_retention_days, 'Допустимо от 0 до 36500', 'retention max');
 eq(validateLifecycle({ enabled: false, keep_days: '0', keep_min: '0' }).errors, {}, 'disabled policy needs no limits');
-eq(validateLifecycle({ keep_days: '30', keep_min: '', exclude_tags: [] }).body, { enabled: true, keep_days: 30, keep_min: 0, exclude_tags: [] }, 'custom policy body');
+eq(validateLifecycle({ keep_days: '30', keep_min: '', exclude_tags: [] }).body, { enabled: true, keep_days: 30, keep_min: 0, exclude_tags: [], include_tags: [] }, 'custom policy body');
+eq(validateLifecycle({ keep_days: '30', keep_min: '1', include_tags: ['*dev*', ' team-dev* ', '*dev*'] }).body,
+  { enabled: true, keep_days: 30, keep_min: 1, exclude_tags: [], include_tags: ['*dev*', 'team-dev*'] }, 'include tags normalized');
+eq(validateLifecycle({ keep_days: '30', include_tags: ['bad tag'] }).errors.include_tags,
+  'Недопустимый тег «bad tag»: буквы, цифры, «.», «_», «-» и маски * ?', 'include tag invalid');
 
 eq([parseScore('7,5').value, parseScore('').value, parseScore('10').value, !!parseScore('11').error, !!parseScore('-1').error, !!parseScore('x').error], [7.5, 0, 10, true, true, true], 'scores');
 eq(scoreHint(9), 'балл ≥ 9.0 — Critical', 'hint critical');

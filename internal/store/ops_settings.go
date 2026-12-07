@@ -34,11 +34,20 @@ CREATE INDEX scan_reports_finished ON scan_reports(finished_at);
 // deleted, but the KeepMin newest manifests are always kept, and manifests
 // with a tag matching ExcludeTags are never deleted. KeepDays 0 means "no
 // age limit" (nothing is deleted).
+//
+// IncludeTags scopes the rule to specific images by tag ("rotate only these").
+// When it is empty the rule covers every manifest of the project; when it is
+// set, only manifests with a tag matching one of the patterns are candidates
+// for deletion (KeepDays, KeepMin and ExcludeTags then apply within that
+// subset), and everything else — other tags and untagged manifests — is kept.
+// Example: IncludeTags ["*dev*","team-dev*"] rotates the dev images and
+// leaves releases alone.
 type LifecyclePolicy struct {
 	Enabled     bool     `json:"enabled"`
 	KeepDays    int      `json:"keep_days"`
 	KeepMin     int      `json:"keep_min"`
 	ExcludeTags []string `json:"exclude_tags"`
+	IncludeTags []string `json:"include_tags"`
 }
 
 // OpsSettings are the global operational settings (GET/PUT
@@ -83,7 +92,7 @@ func DefaultOpsSettings() OpsSettings {
 		AuditRetentionDays:           365,
 		ScanReportRetentionDays:      180,
 		NotificationLogRetentionDays: 90,
-		LifecycleDefault:             LifecyclePolicy{Enabled: false, KeepDays: 90, KeepMin: 10, ExcludeTags: []string{"latest"}},
+		LifecycleDefault:             LifecyclePolicy{Enabled: false, KeepDays: 90, KeepMin: 10, ExcludeTags: []string{"latest"}, IncludeTags: []string{}},
 		LifecycleIntervalHours:       24,
 		UILanguage:                   LangRU,
 		RobotNamePrefix:              LegacyRobotPrefix,
@@ -132,8 +141,9 @@ func (s *OpsSettings) Validate() error {
 	return s.RobotNames().Validate()
 }
 
-// Validate checks a lifecycle policy and normalizes ExcludeTags (trimmed,
-// deduplicated, never nil). Error messages start with the field name.
+// Validate checks a lifecycle policy and normalizes ExcludeTags and
+// IncludeTags (trimmed, deduplicated, never nil). Error messages start with
+// the field name.
 func (p *LifecyclePolicy) Validate() error {
 	if p.KeepDays < 0 || p.KeepDays > MaxLifecycleKeepDays {
 		return fmt.Errorf("keep_days: допустимо от 0 (без ограничения по возрасту) до %d дней", MaxLifecycleKeepDays)
@@ -141,24 +151,38 @@ func (p *LifecyclePolicy) Validate() error {
 	if p.KeepMin < 0 || p.KeepMin > MaxLifecycleKeepMin {
 		return fmt.Errorf("keep_min: допустимо от 0 до %d", MaxLifecycleKeepMin)
 	}
-	if len(p.ExcludeTags) > MaxExcludePatterns {
-		return fmt.Errorf("exclude_tags: не больше %d шаблонов", MaxExcludePatterns)
+	ex, err := normTagPatterns("exclude_tags", p.ExcludeTags)
+	if err != nil {
+		return err
+	}
+	in, err := normTagPatterns("include_tags", p.IncludeTags)
+	if err != nil {
+		return err
+	}
+	p.ExcludeTags, p.IncludeTags = ex, in
+	return nil
+}
+
+// normTagPatterns trims, deduplicates and validates the tag patterns of a
+// field (never nil). The field name prefixes error messages.
+func normTagPatterns(field string, in []string) ([]string, error) {
+	if len(in) > MaxExcludePatterns {
+		return nil, fmt.Errorf("%s: не больше %d шаблонов", field, MaxExcludePatterns)
 	}
 	out := []string{}
 	seen := map[string]bool{}
-	for _, t := range p.ExcludeTags {
+	for _, t := range in {
 		t = strings.TrimSpace(t)
 		if t == "" || seen[t] {
 			continue
 		}
 		if !tagPatternRe.MatchString(t) {
-			return fmt.Errorf("exclude_tags: недопустимый шаблон %q (буквы, цифры, «_», «.», «-» и «*», до 128 символов)", t)
+			return nil, fmt.Errorf("%s: недопустимый шаблон %q (буквы, цифры, «_», «.», «-» и «*», до 128 символов)", field, t)
 		}
 		seen[t] = true
 		out = append(out, t)
 	}
-	p.ExcludeTags = out
-	return nil
+	return out, nil
 }
 
 // MatchTagPattern reports whether tag matches pattern, where "*" matches

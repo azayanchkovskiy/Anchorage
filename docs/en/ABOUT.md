@@ -128,7 +128,8 @@ Step-by-step setup of every client: ["Connecting clients"](clients).
 - Service projects (images) and shared package repositories, project groups, quotas, immutable package versions.
 - Dependency confusion protection: if a package name is published here, the Packagist and npmjs proxies are
   not used for it.
-- Old image cleanup: "keep N days, but at least the last K", with a preview.
+- Old image cleanup: "keep N days, but at least the last K", with a preview; the rule can be scoped to tags
+  (for example rotate only `*dev*`, `team-dev*`), leaving the other images untouched.
 
 ### Security and scanning
 - Scan on push and on demand: **Trivy** for images, **OSV.dev** for packages and their dependencies

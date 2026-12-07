@@ -1193,7 +1193,7 @@ imports and watches: `image_import_start` (the request), `image_import` (the job
 
 ```json
 {"audit_retention_days":365,"scan_report_retention_days":180,"notification_log_retention_days":90,
- "lifecycle_default":{"enabled":false,"keep_days":90,"keep_min":10,"exclude_tags":["latest"]},
+ "lifecycle_default":{"enabled":false,"keep_days":90,"keep_min":10,"exclude_tags":["latest"],"include_tags":[]},
  "lifecycle_interval_hours":24,"ui_language":"ru","robot_name_prefix":"robot$","robot_name_separator":"+"}
 ```
 
@@ -1286,6 +1286,11 @@ The rule is applied to each Docker repository of the project separately:
    is deleted together with it unless one of its tags matches `exclude_tags` (the cosign tag itself does not protect it).
    If the subject is not in the repository, the manifest is ranked as a regular one.
 
+If `include_tags` is set (the same patterns as `exclude_tags`), the rule covers **only** manifests that have a
+tag matching one of the patterns (for example `*dev*`, `team-dev*`) — rotation of the chosen images; everything
+else, including untagged manifests, is left alone, and `keep_days`, `keep_min` and `exclude_tags` apply within that
+subset. An empty `include_tags` means the rule covers the whole project.
+
 Deletion follows the same path as `DELETE /v2/<name>/manifests/<digest>`: the artifact row, its tags,
 scan reports and blob references are deleted; each top-level manifest is written to the audit log as `lifecycle_delete`,
 and the summary as `lifecycle_run` ("manifests deleted: N (with children: M)"). Space in
@@ -1294,23 +1299,23 @@ storage is freed by the next garbage collection (`gc.interval` or `POST /api/v1/
 
 ### `GET /api/v1/projects/{name}/lifecycle` (`settings`)
 ```json
-{"mode":"inherit","keep_days":90,"keep_min":10,"exclude_tags":["latest"],
- "effective":{"enabled":false,"keep_days":90,"keep_min":10,"exclude_tags":["latest"]},
- "global":{"enabled":false,"keep_days":90,"keep_min":10,"exclude_tags":["latest"]}}
+{"mode":"inherit","keep_days":90,"keep_min":10,"exclude_tags":["latest"],"include_tags":[],
+ "effective":{"enabled":false,"keep_days":90,"keep_min":10,"exclude_tags":["latest"],"include_tags":[]},
+ "global":{"enabled":false,"keep_days":90,"keep_min":10,"exclude_tags":["latest"],"include_tags":[]}}
 ```
 `mode`: `inherit` — `lifecycle_default` from the global settings applies; `custom` — the project's own values
 (enabled); `disabled` — nothing is deleted in the project. `effective` — the resulting rule, `global` — the current
 global one. The project's own values are kept even with `inherit` / `disabled`.
 
 ### `PUT /api/v1/projects/{name}/lifecycle` (`settings`)
-Partial update `{mode?, keep_days?, keep_min?, exclude_tags?}` (the `effective` / `global` fields may be
+Partial update `{mode?, keep_days?, keep_min?, exclude_tags?, include_tags?}` (the `effective` / `global` fields may be
 sent back — they are ignored). The response is the same as for `GET`. Validation errors → `400`.
 
 ### `POST /api/v1/projects/{name}/lifecycle/preview` (`settings`)
-What the rule would delete right now. The body is optional; if `{mode?, keep_days?, keep_min?, exclude_tags?}` is passed,
+What the rule would delete right now. The body is optional; if `{mode?, keep_days?, keep_min?, exclude_tags?, include_tags?}` is passed,
 the calculation uses these (not yet saved) values.
 ```json
-{"enabled":true,"policy":{"enabled":true,"keep_days":30,"keep_min":1,"exclude_tags":["latest"]},
+{"enabled":true,"policy":{"enabled":true,"keep_days":30,"keep_min":1,"exclude_tags":["latest"],"include_tags":["*dev*"]},
  "delete":[{"repository":"app","digest":"sha256:…","tags":["1.0"],"pushed_at":"2026-03-01T10:00:00Z","size":31457280},
            {"repository":"app","digest":"sha256:…","tags":[],"pushed_at":"…","size":1024,"child":true}],
  "keep":12,"freed_bytes":28311552}

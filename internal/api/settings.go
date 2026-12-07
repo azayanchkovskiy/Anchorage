@@ -131,18 +131,21 @@ type lifecycleView struct {
 	KeepDays    int                   `json:"keep_days"`
 	KeepMin     int                   `json:"keep_min"`
 	ExcludeTags []string              `json:"exclude_tags"`
+	IncludeTags []string              `json:"include_tags"`
 	Effective   store.LifecyclePolicy `json:"effective"`
 	Global      store.LifecyclePolicy `json:"global"`
 }
 
 func newLifecycleView(pl *store.ProjectLifecycle, global store.LifecyclePolicy) lifecycleView {
-	tags := pl.ExcludeTags
-	if tags == nil {
-		tags = []string{}
+	orEmpty := func(s []string) []string {
+		if s == nil {
+			return []string{}
+		}
+		return s
 	}
-	if global.ExcludeTags == nil {
-		global.ExcludeTags = []string{}
-	}
-	return lifecycleView{Mode: pl.Mode, KeepDays: pl.KeepDays, KeepMin: pl.KeepMin, ExcludeTags: tags,
+	global.ExcludeTags = orEmpty(global.ExcludeTags)
+	global.IncludeTags = orEmpty(global.IncludeTags)
+	return lifecycleView{Mode: pl.Mode, KeepDays: pl.KeepDays, KeepMin: pl.KeepMin,
+		ExcludeTags: orEmpty(pl.ExcludeTags), IncludeTags: orEmpty(pl.IncludeTags),
 		Effective: pl.Effective(global), Global: global}
 }

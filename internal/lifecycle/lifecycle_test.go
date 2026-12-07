@@ -136,6 +136,41 @@ func TestExcludeTags(t *testing.T) {
 	}
 }
 
+func TestIncludeTagsScope(t *testing.T) {
+	ms := manifests(
+		mf{id: 1, digest: "dev-old", pushed: days(100), tags: []string{"dev-1"}},
+		mf{id: 2, digest: "dev-mid", pushed: days(90), tags: []string{"feature-dev-2"}},
+		mf{id: 3, digest: "dev-new", pushed: days(5), tags: []string{"dev-3"}},
+		mf{id: 4, digest: "bdev", pushed: days(100), tags: []string{"team-dev-7"}},
+		mf{id: 5, digest: "rel", pushed: days(100), tags: []string{"release-1.0"}}, // out of scope
+		mf{id: 6, digest: "v2", pushed: days(80), tags: []string{"v2"}},            // out of scope
+		mf{id: 7, digest: "bare", pushed: days(70)},                                // untagged: out of scope
+	)
+	// Rotate only *dev* and team-dev* images; keep the newest one of them
+	// and anything newer than keep_days. Everything else is untouched.
+	p := Compute(ms, store.LifecyclePolicy{KeepDays: 30, KeepMin: 1, IncludeTags: []string{"*dev*", "team-dev*"}}, now)
+	if got := deleted(p); got != "bdev,dev-mid,dev-old" {
+		t.Fatalf("deleted %q", got)
+	}
+	// keep_min is counted within the scoped subset (dev-new), not spent on the
+	// out-of-scope release/v2/untagged manifests, which are all kept.
+	if p.Keep != 4 {
+		t.Fatalf("keep %d, want 4", p.Keep)
+	}
+	// Empty include_tags means the whole project (age rule applies to all).
+	all := Compute(ms, store.LifecyclePolicy{KeepDays: 30, KeepMin: 0}, now)
+	if got := deleted(all); got != "bare,bdev,dev-mid,dev-old,rel,v2" {
+		t.Fatalf("no include: deleted %q", got)
+	}
+	// exclude_tags still protects inside the scope: dev-old (tag dev-1) is kept
+	// though it is old and in scope; the other old in-scope images still go.
+	keepNew := Compute(ms, store.LifecyclePolicy{KeepDays: 30, KeepMin: 0,
+		IncludeTags: []string{"*dev*"}, ExcludeTags: []string{"dev-1"}}, now)
+	if got := deleted(keepNew); got != "bdev,dev-mid" {
+		t.Fatalf("exclude within scope: deleted %q", got)
+	}
+}
+
 func TestIndexChildrenAndReferrers(t *testing.T) {
 	ms := manifests(
 		// old multi-arch index with two platform children
