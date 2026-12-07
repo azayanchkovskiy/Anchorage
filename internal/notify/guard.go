@@ -8,6 +8,8 @@ import (
 	"net/netip"
 	"syscall"
 	"time"
+
+	"anchorage/internal/upstream"
 )
 
 // SSRF protection (same idea as the Composer proxy, copied rather than
@@ -79,6 +81,7 @@ func newClient(guard bool) *http.Client {
 		Proxy:                 nil,
 		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     true,
+		HTTP2:                 upstream.HTTP2Health(), // PING health check: a stalled connection is closed, not reused
 		MaxIdleConns:          16,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
