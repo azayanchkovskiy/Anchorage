@@ -45,18 +45,32 @@ func (m *Module) projectView(r *http.Request, p *store.Project, role store.Role,
 	if err != nil {
 		return nil, err
 	}
-	v := &projectView{Project: p, GroupID: p.GroupID, UsageBytes: usage, ArtifactCount: counts.Images + counts.Packages,
-		Counts: counts, Role: role}
-	if p.GroupID != nil {
-		if len(names) > 0 && names[0] != nil {
-			v.GroupName = names[0][*p.GroupID]
-		} else if g, err := m.d.Store.GetGroup(r.Context(), *p.GroupID); err == nil {
+	v := m.projectViewFrom(r, p, role, usage, counts, names...)
+	// Single-project callers may pass no names map: look the group up.
+	if p.GroupID != nil && v.GroupName == "" && (len(names) == 0 || names[0] == nil) {
+		if g, err := m.d.Store.GetGroup(r.Context(), *p.GroupID); err == nil {
 			v.GroupName = g.Name
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return nil, err
 		}
 	}
 	return v, nil
+}
+
+// projectViewFrom assembles a projectView from already-computed usage and
+// counts (no per-project query), so the projects list can render every row
+// from a couple of batch queries instead of an N+1. names maps group IDs to
+// names; when absent the group name is left blank.
+func (m *Module) projectViewFrom(r *http.Request, p *store.Project, role store.Role, usage int64, counts *store.ArtifactCounts, names ...map[int64]string) *projectView {
+	if counts == nil {
+		counts = store.ZeroArtifactCounts()
+	}
+	v := &projectView{Project: p, GroupID: p.GroupID, UsageBytes: usage, ArtifactCount: counts.Images + counts.Packages,
+		Counts: counts, Role: role}
+	if p.GroupID != nil && len(names) > 0 && names[0] != nil {
+		v.GroupName = names[0][*p.GroupID]
+	}
+	return v
 }
 
 // listableProjects returns the projects the caller may see (as m.visible:
@@ -100,17 +114,25 @@ func (m *Module) listProjects(w http.ResponseWriter, r *http.Request) {
 		m.internal(w, r, err)
 		return
 	}
+	// Usage and artifact counts for all projects in a couple of batch queries
+	// (R: no N+1 — the per-project QuotaUsage/CountArtifacts are not called in
+	// the loop).
+	usage, err := m.d.Store.UsageByProject(r.Context())
+	if err != nil {
+		m.internal(w, r, err)
+		return
+	}
+	counts, err := m.d.Store.CountArtifactsByProject(r.Context())
+	if err != nil {
+		m.internal(w, r, err)
+		return
+	}
 	out := []*projectView{}
 	for _, proj := range projs {
 		if kind != "" && proj.Kind != kind {
 			continue
 		}
-		v, err := m.projectView(r, proj, roles[proj.ID], names)
-		if err != nil {
-			m.internal(w, r, err)
-			return
-		}
-		out = append(out, v)
+		out = append(out, m.projectViewFrom(r, proj, roles[proj.ID], usage[proj.ID], counts[proj.ID], names))
 	}
 	app.WriteJSON(w, http.StatusOK, out)
 }

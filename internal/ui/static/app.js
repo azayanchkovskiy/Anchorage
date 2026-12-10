@@ -650,7 +650,7 @@ async function request(method, path, body, accept) {
   }
 }
 
-async function api(method, path, body) {
+async function apiRaw(method, path, body) {
   const resp = await request(method, path, body);
   let text = '';
   try { text = await resp.text(); } catch (e) { throw new ApiError(0, t(NET_TEXT)); }
@@ -665,6 +665,33 @@ async function api(method, path, body) {
     throw new ApiError(resp.status, humanStatus(resp.status, resp.headers.get('Retry-After')), detail);
   }
   return data;
+}
+
+// cloneData returns an independent copy so coalesced callers never share (and
+// mutate) one object. structuredClone where available, JSON otherwise.
+function cloneData(d) {
+  if (d === null || typeof d !== 'object') return d;
+  try { return typeof structuredClone === 'function' ? structuredClone(d) : JSON.parse(JSON.stringify(d)); } catch (e) { return d; }
+}
+
+// inflightGets coalesces concurrent identical GETs: several views opening at
+// once (sidebar + page) share one network request instead of each firing its
+// own. The entry is dropped as soon as the request settles, so a later
+// navigation always re-fetches — this is request coalescing, not a cache, so
+// no response is ever served stale.
+const inflightGets = new Map();
+
+async function api(method, path, body) {
+  if (method !== 'GET' || body !== undefined) return apiRaw(method, path, body);
+  const pending = inflightGets.get(path);
+  if (pending) return cloneData(await pending);
+  const pr = apiRaw(method, path, body);
+  inflightGets.set(path, pr);
+  try {
+    return await pr;
+  } finally {
+    inflightGets.delete(path);
+  }
 }
 
 async function fetchText(path) {
