@@ -1,0 +1,73 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"sync/atomic"
+	"time"
+)
+
+var PerfSQLCount, PerfSQLNS atomic.Int64
+
+func perfSQLTimer(statement bool) func() {
+	if statement {
+		PerfSQLCount.Add(1)
+	}
+	start := time.Now()
+	return func() { PerfSQLNS.Add(time.Since(start).Nanoseconds()) }
+}
+
+func perfSQLite(dsn string) (*sql.DB, error) {
+	sqliteDriverOnce.Do(func() {
+		db, _ := sql.Open("sqlite", ":memory:")
+		sqliteDriver = db.Driver()
+		db.Close()
+	})
+	return sql.OpenDB(countingConnector{dsn: dsn, qc: &QueryCounter{}}), nil
+}
+
+func (c *countingConn) IsValid() bool {
+	if v, ok := c.Conn.(driver.Validator); ok {
+		return v.IsValid()
+	}
+	return true
+}
+
+func (c *countingConn) Ping(ctx context.Context) error { return c.Conn.(driver.Pinger).Ping(ctx) }
+
+type perfRows struct{ driver.Rows }
+
+func wrapPerfRows(r driver.Rows, err error) (driver.Rows, error) {
+	if err != nil {
+		return nil, err
+	}
+	return perfRows{r}, nil
+}
+
+func (r perfRows) Next(v []driver.Value) error {
+	defer perfSQLTimer(false)()
+	return r.Rows.Next(v)
+}
+
+func (r perfRows) Close() error {
+	defer perfSQLTimer(false)()
+	return r.Rows.Close()
+}
+
+type perfStmt struct{ driver.Stmt }
+
+func wrapPerfStmt(s driver.Stmt, err error) (driver.Stmt, error) {
+	if err != nil {
+		return nil, err
+	}
+	return perfStmt{s}, nil
+}
+func (s perfStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	defer perfSQLTimer(true)()
+	return s.Stmt.(driver.StmtExecContext).ExecContext(ctx, args)
+}
+func (s perfStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	defer perfSQLTimer(true)()
+	return wrapPerfRows(s.Stmt.(driver.StmtQueryContext).QueryContext(ctx, args))
+}

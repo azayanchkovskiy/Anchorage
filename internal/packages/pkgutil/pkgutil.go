@@ -473,7 +473,16 @@ func ServeFile(d *app.Deps, w http.ResponseWriter, r *http.Request, p *store.Pro
 			return
 		}
 	}
-	rc, err := d.Blobs.Get(ctx, f.BlobKey)
+	var rc io.ReadCloser
+	var info storage.Info
+	s := storage.DirectS3(d.Blobs)
+	var err error
+	stream := s != nil && storage.FullDownload(r)
+	if stream {
+		rc, info, err = s.OpenStream(ctx, f.BlobKey)
+	} else {
+		rc, err = d.Blobs.Get(ctx, f.BlobKey)
+	}
 	if errors.Is(err, storage.ErrNotFound) {
 		app.WriteError(w, http.StatusNotFound, "file content missing")
 		return
@@ -515,7 +524,17 @@ func ServeFile(d *app.Deps, w http.ResponseWriter, r *http.Request, p *store.Pro
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	h.Set("Content-Length", fmt.Sprint(f.Size))
+	size := f.Size
+	if stream {
+		if info.Size >= 0 {
+			size = info.Size
+		}
+		h.Set("Accept-Ranges", "bytes")
+		if !f.CreatedAt.IsZero() {
+			h.Set("Last-Modified", f.CreatedAt.UTC().Format(http.TimeFormat))
+		}
+	}
+	h.Set("Content-Length", fmt.Sprint(size))
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
 		_, _ = io.Copy(w, rc)

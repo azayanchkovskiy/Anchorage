@@ -73,3 +73,16 @@ clean:
 
 run-local:
 	./scripts/run-local.sh
+
+.PHONY: perf-doctor perf-smoke perf-baseline perf-transfer perf-postgres perf-compare
+REF ?= v0.7.2
+SEED ?= 1729
+
+perf-doctor:
+	go run ./cmd/anchorage-perf doctor
+
+perf-smoke perf-baseline perf-transfer perf-postgres:
+	go run ./cmd/anchorage-perf $(patsubst perf-%,%,$@) --ref "$(REF)" --seed "$(SEED)" --run "$(RUN)" --cell "$(CELL)" $(OPTIONS)
+
+perf-compare:
+	go run ./cmd/anchorage-perf compare --before "$(BEFORE)" --after "$(AFTER)"

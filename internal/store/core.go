@@ -513,7 +513,11 @@ func (s *Store) DeleteProject(ctx context.Context, id int64) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM composer_names WHERE project_id=?`, id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	err = tx.Commit()
+	if err == nil {
+		s.packageRevision.Add(1)
+	}
+	return err
 }
 
 // ProjectUsage returns the total size of all artifacts in a project (for quotas).
@@ -756,6 +760,9 @@ func (s *Store) UpsertArtifact(ctx context.Context, a *Artifact) error {
 		  metadata=excluded.metadata, pushed_by=excluded.pushed_by, updated_at=excluded.updated_at
 		RETURNING id, created_at, updated_at`,
 		a.ProjectID, a.Format, a.Name, a.Version, a.Digest, a.Size, a.MediaType, string(a.Metadata), a.PushedBy, t, t).Scan(&a.ID, &a.CreatedAt, &a.UpdatedAt)
+	if err == nil && a.Format != FormatDocker {
+		s.packageRevision.Add(1)
+	}
 	return err
 }
 
@@ -769,6 +776,7 @@ func (s *Store) FindArtifact(ctx context.Context, projectID int64, format, name,
 
 // ArtifactFilter: zero values mean "any".
 type ArtifactFilter struct {
+	MaxName   string
 	ProjectID int64
 	Format    string
 	Formats   []string // any of these formats (combined with Format if both set)
@@ -811,6 +819,10 @@ func (s *Store) artifactWhere(f ArtifactFilter) (string, []any) {
 	if f.Query != "" {
 		q += ` AND name LIKE ? ESCAPE '\'`
 		args = append(args, "%"+LikeEscape(f.Query)+"%")
+	}
+	if f.MaxName != "" && s.dialect != dialectPostgres {
+		q += " AND name <= ?"
+		args = append(args, f.MaxName)
 	}
 	if f.Tag != "" {
 		q += ` AND EXISTS (SELECT 1 FROM docker_tags dt WHERE dt.artifact_id = artifacts.id AND dt.tag LIKE ? ESCAPE '\')`
@@ -862,7 +874,11 @@ func (s *Store) ListArtifacts(ctx context.Context, f ArtifactFilter) ([]*Artifac
 // DeleteArtifact removes the artifact row (files cascade). Callers delete blobs.
 func (s *Store) DeleteArtifact(ctx context.Context, id int64) error {
 	res, err := s.DB.ExecContext(ctx, `DELETE FROM artifacts WHERE id=?`, id)
-	return affected(res, err)
+	err = affected(res, err)
+	if err == nil {
+		s.packageRevision.Add(1)
+	}
+	return err
 }
 
 func (s *Store) AddArtifactFile(ctx context.Context, f *ArtifactFile) error {

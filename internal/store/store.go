@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	_ "modernc.org/sqlite"
 
@@ -78,8 +79,14 @@ func PostgresMigration(version int, sqlText string) {
 	pgMigrations[version] = sqlText
 }
 
+var overviewReaders string
+
+func (s *Store) PackageRevision() uint64 { return s.packageRevision.Load() }
+
 type Store struct {
-	DB *sql.DB
+	packageRevision atomic.Uint64
+	DB              *sql.DB
+	versionReaders  *sql.DB
 	// Path is the database path given to Open (":memory:" for tests); empty
 	// for PostgreSQL.
 	Path string
@@ -134,7 +141,29 @@ func OpenDriver(driver, dsn string) (*Store, error) {
 // are made 0600 whatever the umask (they hold password hashes, tokens and
 // encrypted secrets). An existing directory keeps its permissions.
 func Open(path string) (*Store, error) {
-	return openSQLite(path, func(dsn string) (*sql.DB, error) { return sql.Open("sqlite", dsn) })
+	return openWithOverviewReaders(path, overviewReaders == "4")
+}
+
+func openWithOverviewReaders(path string, split bool) (*Store, error) {
+	s, err := openSQLite(path, func(dsn string) (*sql.DB, error) { return sql.Open("sqlite", dsn) })
+	if err != nil || !split || path == "" || path == ":memory:" || strings.HasPrefix(path, "file:") || strings.ContainsAny(path, "?#%") {
+		return s, err
+	}
+	readers, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(10000)")
+	if err == nil {
+		readers.SetMaxOpenConns(4)
+		readers.SetMaxIdleConns(4)
+		err = readers.Ping()
+		if err != nil {
+			readers.Close()
+		}
+	}
+	if err != nil {
+		s.Close()
+		return nil, fmt.Errorf("sqlite overview readers: %w", err)
+	}
+	s.versionReaders = readers
+	return s, nil
 }
 
 func openSQLite(path string, openDB func(dsn string) (*sql.DB, error)) (*Store, error) {
@@ -184,7 +213,12 @@ func restrictDBFiles(path string) {
 	}
 }
 
-func (s *Store) Close() error { return s.DB.Close() }
+func (s *Store) Close() error {
+	if s.versionReaders != nil {
+		return errors.Join(s.versionReaders.Close(), s.DB.Close())
+	}
+	return s.DB.Close()
+}
 
 func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.DB.ExecContext(ctx, s.ddl(`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL)`)); err != nil {

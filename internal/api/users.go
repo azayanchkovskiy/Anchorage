@@ -155,28 +155,22 @@ func (m *Module) me(w http.ResponseWriter, r *http.Request) {
 			m.internal(w, r, err)
 			return
 		}
-		list := []projectRole{}
-		for id, role := range roles {
-			proj, err := m.d.Store.GetProject(r.Context(), id)
-			if err != nil {
-				continue
-			}
-			list = append(list, projectRole{id, proj.Name, role, proj.Kind, allRoles[id]})
-		}
-		sort.Slice(list, func(i, j int) bool { return list[i].Project < list[j].Project })
-		out["projects"] = list
-		// Internal projects the user reaches without membership (read+pull).
 		all, err := m.d.Store.ListProjects(r.Context())
 		if err != nil {
 			m.internal(w, r, err)
 			return
 		}
+		list := make([]projectRole, 0, len(roles))
 		internal := []internalProject{}
 		for _, proj := range all {
-			if _, member := roles[proj.ID]; !member && proj.Internal && !proj.Public {
+			if role, member := roles[proj.ID]; member {
+				list = append(list, projectRole{proj.ID, proj.Name, role, proj.Kind, allRoles[proj.ID]})
+			} else if proj.Internal && !proj.Public {
 				internal = append(internal, internalProject{proj.ID, proj.Name, proj.Kind})
 			}
 		}
+		sort.Slice(list, func(i, j int) bool { return list[i].Project < list[j].Project })
+		out["projects"] = list
 		out["internal_projects"] = internal
 	case auth.KindRobot:
 		out["language"] = ""

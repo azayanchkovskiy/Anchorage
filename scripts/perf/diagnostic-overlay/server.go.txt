@@ -1,0 +1,41 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/signal"
+	"sync/atomic"
+	"syscall"
+
+
+	"anchorage/internal/storage"
+	"anchorage/internal/store"
+)
+
+var perfRequests, perfTime atomic.Int64
+
+func perfSignal(ctx context.Context, st *store.Store) {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, syscall.SIGUSR1)
+	go func() {
+		defer signal.Stop(ch)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ch:
+				db := st.DB.Stats()
+				raw, _ := json.Marshal(map[string]int64{
+					"sql_count": store.PerfSQLCount.Load(), "sql_ns": store.PerfSQLNS.Load(),
+					"wait_count": db.WaitCount, "wait_ns": db.WaitDuration.Nanoseconds(),
+					"s3_count": storage.PerfS3Count.Load(), "s3_ns": storage.PerfS3NS.Load(), "s3_read_bytes": storage.PerfS3Bytes.Load(),
+					"handler_count": perfRequests.Load(), "handler_ns": perfTime.Load(),
+				})
+				if os.WriteFile("/tmp/perf.tmp", raw, 0600) == nil {
+					os.Rename("/tmp/perf.tmp", "/tmp/perf.json")
+				}
+			}
+		}
+	}()
+}

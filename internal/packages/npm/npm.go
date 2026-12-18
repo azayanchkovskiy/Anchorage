@@ -20,6 +20,7 @@
 package npm
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -533,6 +534,15 @@ func (m *Module) tarball(w http.ResponseWriter, r *http.Request, name, file stri
 		return
 	}
 	ctx := r.Context()
+	a, err := m.d.Store.FindArtifact(ctx, p.ID, store.FormatNpm, name, version)
+	if err == nil && !artifactMeta(a).Proxied {
+		m.serveArtifact(w, r, p, a)
+		return
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		pkgutil.InternalError(m.d, w, err)
+		return
+	}
 	arts, err := m.d.Store.ListArtifacts(ctx, store.ArtifactFilter{ProjectID: p.ID, Format: store.FormatNpm, Name: name})
 	if err != nil {
 		pkgutil.InternalError(m.d, w, err)
@@ -634,6 +644,16 @@ type publishDoc struct {
 	Attachments map[string]attachment      `json:"_attachments"`
 }
 
+func readPublishBody(r io.Reader, n int64) ([]byte, error) {
+	if n <= 0 || n > 2<<20 {
+		return io.ReadAll(r)
+	}
+	var b bytes.Buffer
+	b.Grow(int(n) + bytes.MinRead)
+	_, err := b.ReadFrom(r)
+	return b.Bytes(), err
+}
+
 // put handles PUT /{pkg} (publish, or an update without attachments) and
 // PUT /{pkg}/-rev/{rev} (update).
 func (m *Module) put(w http.ResponseWriter, r *http.Request, name string) {
@@ -644,7 +664,7 @@ func (m *Module) put(w http.ResponseWriter, r *http.Request, name string) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxPublishBody)
 	var doc publishDoc
-	raw, err := io.ReadAll(r.Body)
+	raw, err := readPublishBody(r.Body, r.ContentLength)
 	if err != nil {
 		pkgutil.WriteUploadError(d, w, err)
 		return

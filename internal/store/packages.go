@@ -1,6 +1,9 @@
 package store
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Helpers for the package formats (pypi, composer, go). No tables of their
 // own: packages use the core artifacts / artifact_files tables.
@@ -76,6 +79,83 @@ func (s *Store) ListFormatArtifacts(ctx context.Context, format string, projectI
 		}
 	}
 	return out, nil
+}
+
+func (s *Store) VisitPackageVersions(ctx context.Context, format string, projectIDs []int64, query string, visit func(Artifact)) error {
+	v := Artifact{Format: format}
+	for len(projectIDs) > 0 {
+		n := min(len(projectIDs), 500)
+		q := `SELECT id,project_id,name,version,size,created_at,updated_at FROM artifacts WHERE format=? AND project_id IN (` + scanPlaceholders(n) + `)`
+		args := make([]any, n+1)
+		args[0] = format
+		for i, id := range projectIDs[:n] {
+			args[i+1] = id
+		}
+		projectIDs = projectIDs[n:]
+		if query != "" {
+			q += ` AND name LIKE ? ESCAPE '\'`
+			args = append(args, "%"+LikeEscape(query)+"%")
+		}
+		rows, err := s.DB.QueryContext(ctx, q, args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			if err := rows.Scan(&v.ID, &v.ProjectID, &v.Name, &v.Version, &v.Size, &v.CreatedAt, &v.UpdatedAt); err != nil {
+				rows.Close()
+				return err
+			}
+			visit(v)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type PackageVersion struct {
+	ID        int64
+	Name      string
+	Version   string
+	CreatedAt time.Time
+}
+
+func (s *Store) ListFormatVersions(ctx context.Context, format string, projectIDs []int64) ([][]PackageVersion, error) {
+	db := s.versionReaders
+	if db == nil {
+		db = s.DB
+	}
+	var blocks [][]PackageVersion
+	var v PackageVersion
+	for len(projectIDs) > 0 {
+		n := min(len(projectIDs), 500)
+		args := make([]any, n+1)
+		args[0] = format
+		for i, id := range projectIDs[:n] {
+			args[i+1] = id
+		}
+		projectIDs = projectIDs[n:]
+		rows, err := db.QueryContext(ctx, `SELECT id, name, version, created_at FROM artifacts WHERE format=? AND project_id IN (`+scanPlaceholders(n)+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			if err := rows.Scan(&v.ID, &v.Name, &v.Version, &v.CreatedAt); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if len(blocks) == 0 || len(blocks[len(blocks)-1]) == cap(blocks[len(blocks)-1]) {
+				blocks = append(blocks, make([]PackageVersion, 0, 512))
+			}
+			last := len(blocks) - 1
+			blocks[last] = append(blocks[last], v)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return blocks, nil
 }
 
 // LatestSuccessfulScanReports returns the newest successful report of each

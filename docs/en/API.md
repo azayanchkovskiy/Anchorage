@@ -999,6 +999,8 @@ marked `"vulnerable": true` in the list).
 
 ### `GET /api/v1/ecosystems/{id}/packages?q=&page=&page_size=&sort=`
 
+With `summary=1`, `older` is an empty array. The version count, repositories and latest version information are unchanged. Use the package detail endpoint or omit this parameter to get the full history.
+
 `q` — name substring; `page` from 1; `page_size` — default 50, maximum 200;
 `sort` — `name` (default), `updated` (last change, newest first), `usage` (number of distinct
 consumer projects and images in `used_by`, descending; computed as an SQL aggregate over rows visible to the

@@ -33,7 +33,8 @@ import (
 
 // Module serves the registry API.
 type Module struct {
-	d *app.Deps
+	downloads *downloadLimiter
+	d         *app.Deps
 	// Per-upload locks, keyed by the exact upload UUID (refcounted, removed
 	// when unused). They used to be 64 striped mutexes: two unrelated uploads
 	// hashing to the same stripe then waited for each other, including for
@@ -48,7 +49,16 @@ type Module struct {
 	PullThrough func(ctx context.Context, p *store.Project, repo, ref string) error
 }
 
-func New(d *app.Deps) *Module { return &Module{d: d} }
+func New(d *app.Deps) *Module {
+	m := &Module{d: d}
+	if d.Config != nil {
+		c := d.Config.Storage.S3
+		if c.DownloadLimit > 0 {
+			m.downloads = &downloadLimiter{slots: make(chan struct{}, c.DownloadLimit), queue: make(chan struct{}, c.DownloadQueue), wait: c.DownloadWait}
+		}
+	}
+	return m
+}
 
 func (m *Module) Register(mux *http.ServeMux) {
 	mux.Handle("/v2/", http.HandlerFunc(m.serve))

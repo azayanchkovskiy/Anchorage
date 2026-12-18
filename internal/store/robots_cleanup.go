@@ -7,10 +7,12 @@ import (
 	"strings"
 )
 
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
 // LikeEscape escapes the LIKE wildcards % and _ and the escape character
 // itself, for use with `LIKE ? ESCAPE '\'`.
 func LikeEscape(s string) string {
-	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+	return likeEscaper.Replace(s)
 }
 
 type execQueryer interface {

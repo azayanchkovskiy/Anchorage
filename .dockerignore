@@ -16,3 +16,5 @@ Dockerfile
 .DS_Store
 /anchorage
 .env
+scripts/perf/ui/node_modules
+.superpowers

@@ -449,3 +449,16 @@ func TestAuditBulk(t *testing.T) {
 	}
 	e.ExpectHiddenProject("POST", func(p string) string { return "/repository/npm/" + p + "/-/npm/v1/security/advisories/bulk" }, func() io.Reader { return strings.NewReader(`{}`) })
 }
+
+func TestPublishBodyLengthHint(t *testing.T) {
+	for _, n := range []int64{-1, 0, 1, 7, 1 << 40} {
+		data, err := readPublishBody(strings.NewReader("payload"), n)
+		if err != nil || string(data) != "payload" {
+			t.Fatalf("%d %s %v", n, data, err)
+		}
+	}
+	body := http.MaxBytesReader(nil, io.NopCloser(strings.NewReader("payload")), 4)
+	if _, err := readPublishBody(body, 3); err == nil {
+		t.Fatal("limit ignored")
+	}
+}

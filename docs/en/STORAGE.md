@@ -104,6 +104,15 @@ Env: `ANCHORAGE_STORAGE_DRIVER=filesystem`, `ANCHORAGE_STORAGE_FS_ROOT=/data/blo
 | `use_ssl`       | `ANCHORAGE_S3_USE_SSL`       | HTTPS (`true` for clouds); `false` by default without a config file |
 | `path_style`    | `ANCHORAGE_S3_PATH_STYLE`    | path-style addressing (`true` for MinIO, SeaweedFS); `false` by default |
 | `create_bucket` | `ANCHORAGE_S3_CREATE_BUCKET` | create the bucket at startup if it does not exist; `false` by default |
+| `download_limit` | `ANCHORAGE_S3_DOWNLOAD_LIMIT` | Concurrent layer reads per replica. Defaults to `0` (disabled) |
+| `download_queue` | `ANCHORAGE_S3_DOWNLOAD_QUEUE` | Waiting requests. Defaults to `64`. Set to `0` to reject immediately when busy |
+| `download_wait` | `ANCHORAGE_S3_DOWNLOAD_WAIT` | Maximum queue wait. A positive duration, default `15s` |
+
+To try four concurrent downloads, set `ANCHORAGE_S3_DOWNLOAD_LIMIT=4` and restart Anchorage. To disable the limit, set it back to `0` and restart. Anchorage reads these three settings on every startup, including installations with storage configured through the UI.
+
+Projects share the limit on each replica. Two replicas with a limit of four allow up to eight such reads in total. Slow clients hold slots until the transfer ends and can delay other projects. A full queue or an expired wait produces HTTP 429 with `Retry-After: 1`. Look for `S3 layer downloads` in the logs. The `active` and `queued` fields show current counts. The `waited_total` and `rejected_total` counters track requests queued and rejected since startup. Requests trigger logs at most once per minute for rejections and once per minute for other requests.
+
+The limit applies to full Docker blob GETs of 1 MiB or more served directly from S3. HEAD, Range, conditional requests, push, npm and reads during storage migration follow their usual paths.
 
 The default region is `us-east-1`. Boolean variables accept `true`/`false`/`1`/`0`.
 

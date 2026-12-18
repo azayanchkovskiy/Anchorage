@@ -17,6 +17,16 @@ import (
 //   - docker_uploads: state of in-progress blob uploads (chunks live in blob
 //     storage under docker/uploads/<uuid>/<seq>).
 func init() {
+	RegisterMigration(209, "docker_chunk_attempts", `CREATE TABLE docker_chunk_attempts(upload_id TEXT NOT NULL REFERENCES docker_uploads(uuid) ON DELETE CASCADE, seq INTEGER NOT NULL, attempt TEXT NOT NULL, PRIMARY KEY(upload_id,seq));`)
+	RegisterMigration(208, "legacy_upload_invalidation", "SELECT 1;")
+	PostgresMigration(208, `CREATE FUNCTION invalidate_upload_receipts() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+ IF NEW.hash_state IS DISTINCT FROM OLD.hash_state AND NEW.copy_proof=OLD.copy_proof THEN NEW.copy_proof:=''; END IF;
+ RETURN NEW;
+ END;
+ $$;
+ CREATE TRIGGER invalidate_upload_receipts BEFORE UPDATE OF hash_state ON docker_uploads FOR EACH ROW EXECUTE FUNCTION invalidate_upload_receipts();`)
+	RegisterMigration(207, "docker_upload_receipts", `ALTER TABLE docker_uploads ADD COLUMN copy_proof TEXT NOT NULL DEFAULT ''; ALTER TABLE docker_uploads ADD COLUMN copy_owner TEXT NOT NULL DEFAULT ''; ALTER TABLE docker_uploads ADD COLUMN copy_until INTEGER NOT NULL DEFAULT 0;`)
 	RegisterMigration(200, "docker", `
 CREATE TABLE docker_tags (
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -282,8 +292,7 @@ func (s *Store) ListDockerRepositories(ctx context.Context) ([]DockerRepository,
 // LinkDockerBlob links a blob to a repository. Re-linking refreshes the
 // link's age, which protects it from DeleteUnreferencedDockerBlobLinks.
 func (s *Store) LinkDockerBlob(ctx context.Context, projectID int64, repo, digest string, size int64) error {
-	_, err := s.DB.ExecContext(ctx, `INSERT INTO docker_blob_links(project_id,repository,digest,size,created_at) VALUES(?,?,?,?,?)
-		ON CONFLICT(project_id,repository,digest) DO UPDATE SET size=excluded.size, created_at=excluded.created_at`, projectID, repo, digest, size, now())
+	_, err := s.DB.ExecContext(ctx, linkBlobSQL, projectID, repo, digest, size, now())
 	return err
 }
 
@@ -331,6 +340,8 @@ func (s *Store) DockerRecentlyLinkedDigests(ctx context.Context, since time.Time
 // ---------- uploads ----------
 
 type DockerUpload struct {
+	LeaseOwner string `json:"-"`
+	CopyProof  string `json:"-"`
 	UUID       string
 	ProjectID  int64
 	Repository string
@@ -353,12 +364,12 @@ func (s *Store) CreateDockerUpload(ctx context.Context, u *DockerUpload) error {
 	return err
 }
 
-const dockerUploadCols = `uuid, project_id, repository, created_by, size, chunks, hash_state, created_unix, updated_unix`
+const dockerUploadCols = `copy_proof, uuid, project_id, repository, created_by, size, chunks, hash_state, created_unix, updated_unix`
 
 func scanDockerUpload(row interface{ Scan(...any) error }) (*DockerUpload, error) {
 	u := &DockerUpload{}
 	var c, up int64
-	if err := row.Scan(&u.UUID, &u.ProjectID, &u.Repository, &u.CreatedBy, &u.Size, &u.Chunks, &u.HashState, &c, &up); err != nil {
+	if err := row.Scan(&u.CopyProof, &u.UUID, &u.ProjectID, &u.Repository, &u.CreatedBy, &u.Size, &u.Chunks, &u.HashState, &c, &up); err != nil {
 		return nil, notFound(err)
 	}
 	u.CreatedAt, u.UpdatedAt = time.Unix(c, 0).UTC(), time.Unix(up, 0).UTC()
@@ -861,4 +872,86 @@ DELETE FROM scan_reports WHERE status = 'error' AND artifact_id IN (
 // nonTarLayerSQL is the SQL form of !IsTarLayer(expr).
 func nonTarLayerSQL(expr string) string {
 	return expr + ` <> '' AND ` + expr + ` NOT LIKE '%.tar%' AND ` + expr + ` NOT LIKE '%rootfs.diff%' AND ` + expr + ` NOT LIKE '%image.layer.%'`
+}
+
+func (s *Store) AppendUploadChunk(ctx context.Context, u *DockerUpload, prevSize int64) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE docker_uploads SET size=?,chunks=?,hash_state=?,copy_proof=?,updated_unix=? WHERE uuid=? AND chunks=? AND size=? AND copy_owner=?`, u.Size, u.Chunks, u.HashState, u.CopyProof, time.Now().Unix(), u.UUID, u.Chunks-1, prevSize, u.LeaseOwner)
+	if err = affected(res, err); errors.Is(err, ErrNotFound) {
+		return ErrConflict
+	}
+	if err != nil {
+		return err
+	}
+	if u.LeaseOwner != "" && s.Dialect() == DriverPostgres {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO docker_chunk_attempts(upload_id,seq,attempt) VALUES(?,?,?)`, u.UUID, u.Chunks-1, u.LeaseOwner); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+func (s *Store) ClaimUpload(ctx context.Context, u *DockerUpload, token string) error {
+	now := time.Now()
+	res, err := s.DB.ExecContext(ctx, `UPDATE docker_uploads SET copy_owner=?, copy_until=? WHERE uuid=? AND chunks=? AND size=? AND (copy_owner='' OR copy_until<? OR (copy_owner LIKE 'ha:%' AND ? LIKE 'ha:%'))`, token, now.Add(20*time.Minute).Unix(), u.UUID, u.Chunks, u.Size, now.Unix(), token)
+	if err = affected(res, err); errors.Is(err, ErrNotFound) {
+		return ErrConflict
+	}
+	if err == nil {
+		u.LeaseOwner = token
+	}
+	return err
+}
+func (s *Store) ReleaseUpload(ctx context.Context, u *DockerUpload) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE docker_uploads SET copy_owner='',copy_until=0 WHERE uuid=? AND copy_owner=?`, u.UUID, u.LeaseOwner)
+	return err
+}
+
+func (s *Store) DropOwnedUpload(ctx context.Context, u *DockerUpload) error {
+	return affected(s.DB.ExecContext(ctx, `DELETE FROM docker_uploads WHERE uuid=? AND copy_owner=? AND size=? AND chunks=?`, u.UUID, u.LeaseOwner, u.Size, u.Chunks))
+}
+
+func (s *Store) UploadAttempts(ctx context.Context, id string) (map[int]string, error) {
+	if s.Dialect() != DriverPostgres {
+		return nil, nil
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT seq,attempt FROM docker_chunk_attempts WHERE upload_id=?`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	attempts := make(map[int]string)
+	for rows.Next() {
+		var seq int
+		var attempt string
+		if err := rows.Scan(&seq, &attempt); err != nil {
+			return nil, err
+		}
+		attempts[seq] = attempt
+	}
+	return attempts, rows.Err()
+}
+
+const linkBlobSQL = `INSERT INTO docker_blob_links(project_id,repository,digest,size,created_at) VALUES(?,?,?,?,?)
+		ON CONFLICT(project_id,repository,digest) DO UPDATE SET size=excluded.size, created_at=excluded.created_at`
+
+func (s *Store) FinishOwnedUpload(ctx context.Context, u *DockerUpload, digest string) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = affected(tx.ExecContext(ctx, `DELETE FROM docker_uploads WHERE uuid=? AND copy_owner=? AND size=? AND chunks=? AND project_id=? AND repository=?`, u.UUID, u.LeaseOwner, u.Size, u.Chunks, u.ProjectID, u.Repository)); errors.Is(err, ErrNotFound) {
+		return ErrConflict
+	}
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, linkBlobSQL, u.ProjectID, u.Repository, digest, u.Size, now()); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

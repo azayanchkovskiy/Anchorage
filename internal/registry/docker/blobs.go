@@ -1,11 +1,14 @@
 package docker
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
@@ -65,7 +68,37 @@ func (m *Module) getBlob(w http.ResponseWriter, r *http.Request, rc *repoCtx, dg
 			return
 		}
 	}
-	info, err := m.d.Blobs.Stat(ctx, BlobKey(dg))
+	var rd io.ReadCloser
+	var info storage.Info
+	s := storage.DirectS3(m.d.Blobs)
+	if !storage.FullDownload(r) {
+		s = nil
+	}
+	if l := m.downloads; l != nil && s != nil && size >= 1<<20 {
+		err := l.take(ctx)
+		l.report(ctx, m.d.Log, errors.Is(err, errLayerBusy))
+		if err != nil {
+			if errors.Is(err, errLayerBusy) {
+				w.Header().Set("Retry-After", "1")
+				writeErr(w, http.StatusTooManyRequests, codeTooManyRequests, "too many layer downloads", nil)
+			}
+			return
+		}
+		s = storage.DirectS3(m.d.Blobs)
+		if s == nil {
+			l.release()
+		} else {
+			defer l.release()
+		}
+	}
+	if s != nil {
+		rd, info, err = s.OpenStream(ctx, BlobKey(dg))
+		if info.Size < 0 {
+			info.Size = size
+		}
+	} else {
+		info, err = m.d.Blobs.Stat(ctx, BlobKey(dg))
+	}
 	if errors.Is(err, storage.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, codeBlobUnknown, "blob unknown to registry", map[string]string{"digest": dg})
 		return
@@ -84,10 +117,14 @@ func (m *Module) getBlob(w http.ResponseWriter, r *http.Request, rc *repoCtx, dg
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	rd, err := m.d.Blobs.Get(ctx, BlobKey(dg))
-	if err != nil {
-		m.internal(w, r, err)
-		return
+	if rd == nil {
+		rd, err = m.d.Blobs.Get(ctx, BlobKey(dg))
+		if err != nil {
+			m.internal(w, r, err)
+			return
+		}
+	} else if !info.ModTime.IsZero() {
+		h.Set("Last-Modified", info.ModTime.UTC().Format(http.TimeFormat))
 	}
 	defer rd.Close()
 	cw := &countingWriter{ResponseWriter: w}
@@ -422,6 +459,12 @@ func (m *Module) cancelUpload(w http.ResponseWriter, r *http.Request, rc *repoCt
 	if !ok {
 		return
 	}
+	r, releaseUpload := m.guardUpload(w, r, u)
+	if releaseUpload == nil {
+		return
+	}
+	defer releaseUpload()
+
 	m.abortUpload(r.Context(), u)
 	w.Header().Set("Content-Length", "0")
 	w.WriteHeader(http.StatusNoContent)
@@ -433,6 +476,12 @@ func (m *Module) patchUpload(w http.ResponseWriter, r *http.Request, rc *repoCtx
 	if !ok {
 		return
 	}
+	r, releaseUpload := m.guardUpload(w, r, u)
+	if releaseUpload == nil {
+		return
+	}
+	defer releaseUpload()
+
 	if !m.uploadAllowed(w, r, rc, u) {
 		return
 	}
@@ -451,6 +500,10 @@ func (m *Module) patchUpload(w http.ResponseWriter, r *http.Request, rc *repoCtx
 		}
 	}
 	if err := m.appendChunk(r.Context(), rc.project, u, r.Body, r.ContentLength, 0); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			writeErr(w, http.StatusRequestedRangeNotSatisfiable, codeBlobUploadInvalid, "concurrent upload", nil)
+			return
+		}
 		if asQuotaErr(w, err) {
 			m.abortUpload(r.Context(), u)
 			return
@@ -488,6 +541,12 @@ func (m *Module) finishUpload(w http.ResponseWriter, r *http.Request, rc *repoCt
 	if !ok {
 		return
 	}
+	r, releaseUpload := m.guardUpload(w, r, u)
+	if releaseUpload == nil {
+		return
+	}
+	defer releaseUpload()
+
 	if !m.uploadAllowed(w, r, rc, u) {
 		return
 	}
@@ -547,13 +606,21 @@ func (m *Module) completeUpload(ctx context.Context, rc *repoCtx, u *store.Docke
 	// The kind is re-checked under the project lock right before linking
 	// (R8-2): the upload may have been started before the project became a
 	// package repository.
+	var keys []string
 	unlock := m.lockProject(rc.project)
 	err = m.recheckImages(ctx, rc)
 	if err == nil {
 		err = m.checkBlobQuota(ctx, rc.project, dg, u.Size, u.UUID)
 	}
 	if err == nil {
-		err = m.d.Store.LinkDockerBlob(ctx, rc.project.ID, rc.repo, dg, u.Size)
+		if u.LeaseOwner == "" {
+			err = m.d.Store.LinkDockerBlob(ctx, rc.project.ID, rc.repo, dg, u.Size)
+		} else {
+			keys, err = m.uploadKeys(ctx, u)
+			if err == nil {
+				err = m.d.Store.FinishOwnedUpload(ctx, u, dg)
+			}
+		}
 	}
 	unlock()
 	if err != nil {
@@ -565,7 +632,15 @@ func (m *Module) completeUpload(ctx context.Context, rc *repoCtx, u *store.Docke
 	}
 	m.d.Stats.Add(rc.project.ID, stats.BlobUploads, 1)
 	m.d.Stats.Add(rc.project.ID, stats.UploadBytes, u.Size)
-	m.dropUpload(ctx, u) // done: the session's chunks are the blob now
+	if u.LeaseOwner == "" {
+		m.dropUpload(ctx, u)
+	} else {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		for _, key := range keys {
+			_ = m.d.Blobs.Delete(cleanup, key)
+		}
+	}
 	return nil
 }
 
@@ -599,11 +674,25 @@ func (m *Module) commitBlob(ctx context.Context, u *store.DockerUpload, dg strin
 	if info, err := m.d.Blobs.Stat(ctx, key); err == nil && info.Size == u.Size {
 		return nil
 	}
-	keys := make([]string, u.Chunks)
-	for i := range keys {
-		keys[i] = chunkKey(u.UUID, i)
+	keys, err := m.uploadKeys(ctx, u)
+	if err != nil {
+		return err
 	}
-	cr := &chunkReader{ctx: ctx, drv: m.d.Blobs, keys: keys}
+	parts, e := m.uploadReceipts(u)
+	if e != nil {
+		return e
+	}
+	if len(keys) > 1 && len(parts) == len(keys) {
+		ok, e := storage.CopyVersionedParts(ctx, m.d.Blobs, keys, key, u.Size, parts)
+		if e != nil {
+			return e
+		}
+		if ok {
+
+			return nil
+		}
+	}
+	cr := &chunkReader{ctx: ctx, drv: m.d.Blobs, keys: keys, parts: parts}
 	defer cr.Close()
 	h := sha256.New()
 	if err := m.d.Blobs.Put(ctx, key, io.TeeReader(cr, h), u.Size); err != nil {
@@ -614,6 +703,24 @@ func (m *Module) commitBlob(ctx context.Context, u *store.DockerUpload, dg strin
 		return fmt.Errorf("upload %s: stored chunks hash to %s, expected %s", u.UUID, got, dg)
 	}
 	return nil
+}
+
+func attemptKey(key, token string) string {
+	if token == "" {
+		return key
+	}
+	return key + "-" + strings.TrimPrefix(token, "ha:")
+}
+func (m *Module) uploadKeys(ctx context.Context, u *store.DockerUpload) ([]string, error) {
+	attempts, err := m.d.Store.UploadAttempts(ctx, u.UUID)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, u.Chunks)
+	for i := range keys {
+		keys[i] = attemptKey(chunkKey(u.UUID, i), attempts[i])
+	}
+	return keys, nil
 }
 
 // appendChunk stores body as the next chunk object and updates the upload's
@@ -649,10 +756,22 @@ func (m *Module) appendChunk(ctx context.Context, p *store.Project, u *store.Doc
 	if err != nil {
 		return err
 	}
+	parts, e := m.uploadReceipts(u)
+	if e != nil {
+		return e
+	}
 	cnt := &countingReader{r: io.TeeReader(body, h)}
 	key := chunkKey(u.UUID, u.Chunks)
+	if u.LeaseOwner != "" && m.d.Store.Dialect() == store.DriverPostgres {
+		key = attemptKey(key, u.LeaseOwner)
+	}
 	stopTouch := m.keepActive(ctx, u.UUID)
-	err = m.d.Blobs.Put(ctx, key, cnt, length)
+	var receipt storage.ChunkReceipt
+	if m.d.Secrets != nil && u.Chunks == len(parts) && u.Chunks < 1024 {
+		receipt, err = storage.PutWithReceipt(ctx, m.d.Blobs, key, cnt, length)
+	} else {
+		err = m.d.Blobs.Put(ctx, key, cnt, length)
+	}
 	stopTouch()
 	if err != nil {
 		if rr != nil && rr.err != nil {
@@ -672,10 +791,27 @@ func (m *Module) appendChunk(ctx context.Context, p *store.Project, u *store.Doc
 	if err != nil {
 		return err
 	}
-	u.Size += cnt.n
-	u.Chunks++
-	u.HashState = state
-	return m.d.Store.UpdateDockerUpload(ctx, u)
+	next := *u
+	next.Size += cnt.n
+	next.Chunks++
+	next.HashState = state
+	next.CopyProof = ""
+	if receipt.Version != "" && receipt.Size == cnt.n {
+		next.CopyProof, err = m.sealReceipts(&next, append(parts, receipt))
+		if err != nil {
+			return err
+		}
+	}
+	if err = m.d.Store.AppendUploadChunk(ctx, &next, u.Size); err != nil {
+		if errors.Is(err, store.ErrConflict) && u.LeaseOwner != "" && m.d.Store.Dialect() == store.DriverPostgres {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			_ = m.d.Blobs.Delete(cleanup, key)
+		}
+		return err
+	}
+	*u = next
+	return nil
 }
 
 // keepActive marks upload uuid as active now and every UploadTouchInterval
@@ -716,10 +852,21 @@ func (m *Module) abortUpload(ctx context.Context, u *store.DockerUpload) {
 // dropUpload deletes an upload's chunks and state.
 func (m *Module) dropUpload(ctx context.Context, u *store.DockerUpload) {
 	ctx = context.WithoutCancel(ctx)
-	for i := 0; i < u.Chunks; i++ {
-		_ = m.d.Blobs.Delete(ctx, chunkKey(u.UUID, i))
+	keys, err := m.uploadKeys(ctx, u)
+	if err != nil {
+		return
 	}
-	_ = m.d.Store.DeleteDockerUpload(ctx, u.UUID)
+	if u.LeaseOwner != "" {
+		if err := m.d.Store.DropOwnedUpload(ctx, u); err != nil {
+			return
+		}
+	}
+	for _, key := range keys {
+		_ = m.d.Blobs.Delete(ctx, key)
+	}
+	if u.LeaseOwner == "" {
+		_ = m.d.Store.DeleteDockerUpload(ctx, u.UUID)
+	}
 }
 
 func restoreHash(state []byte) (hash.Hash, error) {
@@ -745,10 +892,11 @@ func (c *countingReader) Read(p []byte) (int, error) {
 
 // chunkReader streams several storage objects back to back.
 type chunkReader struct {
-	ctx  context.Context
-	drv  storage.Driver
-	keys []string
-	cur  io.ReadCloser
+	parts []storage.ChunkReceipt
+	ctx   context.Context
+	drv   storage.Driver
+	keys  []string
+	cur   io.ReadCloser
 }
 
 func (c *chunkReader) Read(p []byte) (int, error) {
@@ -757,7 +905,16 @@ func (c *chunkReader) Read(p []byte) (int, error) {
 			if len(c.keys) == 0 {
 				return 0, io.EOF
 			}
-			rc, err := c.drv.Get(c.ctx, c.keys[0])
+			var rc io.ReadCloser
+			var err error
+			if len(c.parts) > 0 {
+				rc, err = storage.OpenVersion(c.ctx, c.drv, c.keys[0], c.parts[0])
+				c.parts = c.parts[1:]
+			} else if s := storage.DirectS3(c.drv); s != nil {
+				rc, _, err = s.OpenStream(c.ctx, c.keys[0])
+			} else {
+				rc, err = c.drv.Get(c.ctx, c.keys[0])
+			}
 			if err != nil {
 				return 0, fmt.Errorf("open upload chunk %s: %w", c.keys[0], err)
 			}
@@ -781,4 +938,98 @@ func (c *chunkReader) Close() error {
 		return c.cur.Close()
 	}
 	return nil
+}
+
+type uploadProof struct {
+	UUID, Repo, Owner string
+	Project, Size     int64
+	State             []byte
+	Parts             []storage.ChunkReceipt
+}
+
+func (m *Module) uploadReceipts(u *store.DockerUpload) ([]storage.ChunkReceipt, error) {
+	if u.CopyProof == "" {
+		return nil, nil
+	}
+	if m.d.Secrets == nil || len(u.CopyProof) > 2<<20 {
+		return nil, errors.New("missing upload verifier")
+	}
+	plain, err := m.d.Secrets.Decrypt(u.CopyProof)
+	var p uploadProof
+	if err != nil || !strings.HasPrefix(plain, "docker-upload-v1:") || json.Unmarshal([]byte(strings.TrimPrefix(plain, "docker-upload-v1:")), &p) != nil || p.UUID != u.UUID || p.Repo != u.Repository || p.Owner != u.CreatedBy || p.Project != u.ProjectID || p.Size != u.Size || len(p.Parts) != u.Chunks || !bytes.Equal(p.State, u.HashState) {
+		return nil, errors.New("invalid upload proof")
+	}
+	return p.Parts, nil
+}
+func (m *Module) sealReceipts(u *store.DockerUpload, parts []storage.ChunkReceipt) (string, error) {
+	if m.d.Secrets == nil || len(parts) != u.Chunks || u.Chunks > 1024 {
+		return "", nil
+	}
+	data, err := json.Marshal(uploadProof{u.UUID, u.Repository, u.CreatedBy, u.ProjectID, u.Size, u.HashState, parts})
+	if err != nil {
+		return "", err
+	}
+	if len(data) > 1<<20 {
+		return "", nil
+	}
+	return m.d.Secrets.Encrypt("docker-upload-v1:" + string(data))
+}
+
+var uploadSlots = make(chan struct{}, 12)
+
+func (m *Module) guardUpload(w http.ResponseWriter, r *http.Request, u *store.DockerUpload) (*http.Request, func()) {
+	token := newUUID()
+	unlock := func() {}
+	claimed := false
+	defer func() {
+		if !claimed {
+			unlock()
+		}
+	}()
+	var err error
+	if m.d.Store.Dialect() == store.DriverPostgres {
+		select {
+		case uploadSlots <- struct{}{}:
+		default:
+			w.Header().Set("Retry-After", "1")
+			writeErr(w, 503, codeTooManyRequests, "upload capacity", nil)
+			return nil, nil
+		}
+		tx, e := m.d.Store.DB.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+		if e != nil {
+			<-uploadSlots
+			m.internal(w, r, e)
+			return nil, nil
+		}
+		unlock = func() { tx.Rollback(); <-uploadSlots }
+		var locked bool
+		err = tx.QueryRowContext(r.Context(), "SELECT pg_try_advisory_xact_lock(hashtextextended(?,816))", u.UUID).Scan(&locked)
+		if err == nil && !locked {
+			err = store.ErrConflict
+		}
+		token = "ha:" + token
+	}
+	if err == nil {
+		err = m.d.Store.ClaimUpload(r.Context(), u, token)
+	}
+	if errors.Is(err, store.ErrConflict) {
+		w.Header().Set("Retry-After", "1")
+		writeErr(w, http.StatusConflict, codeBlobUploadInvalid, "upload busy or offset changed", nil)
+		return nil, nil
+	}
+	if err != nil {
+		m.internal(w, r, err)
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Minute)
+	claimed = true
+	return r.WithContext(ctx), func() {
+		defer unlock()
+		cancel()
+		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer stop()
+		if err := m.d.Store.ReleaseUpload(cleanup, u); err != nil && m.d.Log != nil {
+			m.d.Log.Warn("upload lease release failed")
+		}
+	}
 }

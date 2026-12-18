@@ -235,15 +235,18 @@ type StorageConfig struct {
 }
 
 type S3Config struct {
-	Endpoint     string `yaml:"endpoint"` // host[:port], e.g. "s3.amazonaws.com" or "minio:9000"
-	Region       string `yaml:"region"`
-	Bucket       string `yaml:"bucket"`
-	AccessKey    string `yaml:"access_key"`
-	SecretKey    string `yaml:"secret_key"`
-	Prefix       string `yaml:"prefix"` // optional key prefix inside the bucket
-	UseSSL       bool   `yaml:"use_ssl"`
-	PathStyle    bool   `yaml:"path_style"` // force path-style addressing (MinIO)
-	CreateBucket bool   `yaml:"create_bucket"`
+	DownloadLimit int           `yaml:"download_limit"`
+	DownloadQueue int           `yaml:"download_queue"`
+	DownloadWait  time.Duration `yaml:"download_wait"`
+	Endpoint      string        `yaml:"endpoint"` // host[:port], e.g. "s3.amazonaws.com" or "minio:9000"
+	Region        string        `yaml:"region"`
+	Bucket        string        `yaml:"bucket"`
+	AccessKey     string        `yaml:"access_key"`
+	SecretKey     string        `yaml:"secret_key"`
+	Prefix        string        `yaml:"prefix"` // optional key prefix inside the bucket
+	UseSSL        bool          `yaml:"use_ssl"`
+	PathStyle     bool          `yaml:"path_style"` // force path-style addressing (MinIO)
+	CreateBucket  bool          `yaml:"create_bucket"`
 }
 
 func Default() *Config {
@@ -252,6 +255,8 @@ func Default() *Config {
 	c.Database.Path = "data/anchorage.db"
 	c.Storage.Driver = "filesystem"
 	c.Storage.Filesystem.Root = "data/blobs"
+	c.Storage.S3.DownloadQueue = 64
+	c.Storage.S3.DownloadWait = 15 * time.Second
 	c.Storage.S3.Region = "us-east-1"
 	c.Admin.Username = "admin"
 	c.Admin.Password = ""
@@ -277,6 +282,22 @@ func Load(path string) (*Config, error) {
 		}
 	}
 	applyEnv(c)
+	for key, dst := range map[string]*int{"ANCHORAGE_S3_DOWNLOAD_LIMIT": &c.Storage.S3.DownloadLimit, "ANCHORAGE_S3_DOWNLOAD_QUEUE": &c.Storage.S3.DownloadQueue} {
+		if v, ok := os.LookupEnv(key); ok {
+			n, err := strconv.Atoi(strings.TrimSpace(v))
+			if err != nil {
+				return nil, fmt.Errorf("%s must be an integer", key)
+			}
+			*dst = n
+		}
+	}
+	if v, ok := os.LookupEnv("ANCHORAGE_S3_DOWNLOAD_WAIT"); ok {
+		d, err := time.ParseDuration(strings.TrimSpace(v))
+		if err != nil {
+			return nil, fmt.Errorf("ANCHORAGE_S3_DOWNLOAD_WAIT must be a duration")
+		}
+		c.Storage.S3.DownloadWait = d
+	}
 	c.ExternalURL = strings.TrimRight(c.ExternalURL, "/")
 	return c, c.Validate()
 }
@@ -368,6 +389,9 @@ func (c *Config) Validate() error {
 		if d, err := time.ParseDuration(c.Auth.SessionTTL); err != nil || d < time.Minute {
 			return fmt.Errorf("auth.session_ttl: a Go duration of at least 1m, e.g. 12h")
 		}
+	}
+	if c.Storage.S3.DownloadLimit < 0 || c.Storage.S3.DownloadQueue < 0 || c.Storage.S3.DownloadWait <= 0 {
+		return fmt.Errorf("storage.s3: download_limit and download_queue must be nonnegative and download_wait must be positive")
 	}
 	if err := c.validateLimits(); err != nil {
 		return err

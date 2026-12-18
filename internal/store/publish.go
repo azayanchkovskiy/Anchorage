@@ -71,5 +71,9 @@ func (s *Store) PublishArtifact(ctx context.Context, a *Artifact, files []*Artif
 		a.ID, a.ID).Scan(&a.Size); err != nil {
 		return err
 	}
-	return tx.Commit()
+	err = tx.Commit()
+	if err == nil {
+		s.packageRevision.Add(1)
+	}
+	return err
 }

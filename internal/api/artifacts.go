@@ -295,28 +295,37 @@ func (m *Module) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := []*artifactView{}
+	filter := store.ArtifactFilter{Format: format, Formats: cat, Query: q, TopLevel: !allParam(r), Limit: limit}
 	for _, proj := range projects {
 		if !m.visible(r.Context(), p, proj) || !m.d.Auth.Can(r.Context(), p, proj, auth.ActionRead) {
 			continue
 		}
-		arts, err := m.d.Store.ListArtifacts(r.Context(), store.ArtifactFilter{ProjectID: proj.ID, Format: format, Formats: cat, Query: q,
-			TopLevel: !allParam(r), Limit: limit})
+		filter.ProjectID = proj.ID
+		arts, err := m.d.Store.ListArtifacts(r.Context(), filter)
 		if err != nil {
 			m.internal(w, r, err)
 			return
 		}
+		if len(arts) == 0 {
+			continue
+		}
 		for _, a := range arts {
-			items = append(items, m.view(r.Context(), a, proj.Name))
+			items = append(items, &artifactView{Artifact: a, Project: proj.Name})
+		}
+		sort.SliceStable(items, func(i, j int) bool {
+			if items[i].Name != items[j].Name {
+				return items[i].Name < items[j].Name
+			}
+			return items[i].UpdatedAt.After(items[j].UpdatedAt)
+		})
+		if len(items) >= limit {
+			clear(items[limit:])
+			items = items[:limit]
+			filter.MaxName = items[limit-1].Name
 		}
 	}
-	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].Name != items[j].Name {
-			return items[i].Name < items[j].Name
-		}
-		return items[i].UpdatedAt.After(items[j].UpdatedAt)
-	})
-	if len(items) > limit {
-		items = items[:limit]
+	for _, item := range items {
+		item.Tags = m.tagsOf(r.Context(), item.Artifact)
 	}
 	if err := m.attachScans(r.Context(), items); err != nil {
 		m.internal(w, r, err)

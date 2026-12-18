@@ -215,6 +215,9 @@ storage:
     # Создать бакет при старте, если его нет. Если false и бакета нет — сервер не запустится.
     # ANCHORAGE_S3_CREATE_BUCKET
     create_bucket: false
+    download_limit: 0
+    download_queue: 64
+    download_wait: 15s
 
 # Администратор, создаваемый при первом запуске (если пользователя с таким именем ещё нет).
 # Пустой username отключает создание. Пароля по умолчанию нет: если password пуст,

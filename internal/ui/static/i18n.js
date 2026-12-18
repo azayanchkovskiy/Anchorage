@@ -154,6 +154,8 @@ const I18N = {
     'Сервер недоступен.': 'Server unavailable.',
     'Не удалось загрузить проекты.': 'Could not load projects.',
     'Повторить': 'Retry',
+    'Загружаем статистику пакетов': 'Loading package statistics',
+    'Не удалось загрузить статистику': 'Could not load statistics',
     'Загрузка…': 'Loading…',
     'Без группы': 'No group',
     'Группа {name}, {n} {unit}': 'Group {name}, {n} {unit}',

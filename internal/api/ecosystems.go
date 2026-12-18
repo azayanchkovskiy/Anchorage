@@ -271,6 +271,61 @@ type ecosystemView struct {
 	Frameworks map[string]int64 `json:"frameworks,omitempty"`
 }
 
+func packageVersion(a *store.Artifact) store.PackageVersion {
+	return store.PackageVersion{ID: a.ID, Name: a.Name, Version: a.Version, CreatedAt: a.CreatedAt}
+}
+
+func newerArtifact(eco string, a, b store.PackageVersion, comparisons map[[2]string]int) bool {
+	if a.Version != b.Version {
+		key := [2]string{a.Version, b.Version}
+		c, ok := comparisons[key]
+		if !ok {
+			c = compareVersions(eco, a.Version, b.Version)
+			if comparisons != nil && len(comparisons) < 4096 {
+				comparisons[key] = c
+			}
+		}
+		if c != 0 {
+			return c > 0
+		}
+	}
+	if !a.CreatedAt.Equal(b.CreatedAt) {
+		return a.CreatedAt.After(b.CreatedAt)
+	}
+	return a.ID > b.ID
+}
+
+func summarizeEcosystem(eco string, blocks [][]store.PackageVersion) (versions, packages int64, latestIDs []int64) {
+	type candidate struct {
+		art    store.PackageVersion
+		stable bool
+		index  int
+	}
+	byName := make(map[string]candidate)
+	comparisons := make(map[[2]string]int)
+	for _, arts := range blocks {
+		versions += int64(len(arts))
+		for _, a := range arts {
+			best, ok := byName[a.Name]
+			if !ok {
+				byName[a.Name] = candidate{a, stableVersion(eco, a.Version), len(latestIDs)}
+				latestIDs = append(latestIDs, a.ID)
+				continue
+			}
+			newer := newerArtifact(eco, a, best.art, comparisons)
+			if !newer && best.stable {
+				continue
+			}
+			stable := stableVersion(eco, a.Version)
+			if stable && !best.stable || stable == best.stable && newer {
+				byName[a.Name] = candidate{a, stable, best.index}
+				latestIDs[best.index] = a.ID
+			}
+		}
+	}
+	return versions, int64(len(latestIDs)), latestIDs
+}
+
 func (m *Module) listEcosystems(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	_, ids, _, err := m.readableProjects(ctx, principal(r))
@@ -278,21 +333,16 @@ func (m *Module) listEcosystems(w http.ResponseWriter, r *http.Request) {
 		m.internal(w, r, err)
 		return
 	}
+	summaries, err := m.overviewVersions(ctx, ids)
+	if err != nil {
+		m.internal(w, r, err)
+		return
+	}
 	out := []*ecosystemView{}
-	for _, e := range store.Ecosystems {
-		v := &ecosystemView{Ecosystem: e}
+	for i, e := range store.Ecosystems {
+		latestIDs := summaries[i].latest
+		v := &ecosystemView{Ecosystem: e, Versions: summaries[i].versions, Packages: int64(len(latestIDs))}
 		out = append(out, v)
-		arts, err := m.d.Store.ListFormatArtifacts(ctx, e.Format, ids, "", "")
-		if err != nil {
-			m.internal(w, r, err)
-			return
-		}
-		groups := groupPackages(e.ID, arts)
-		v.Versions, v.Packages = int64(len(arts)), int64(len(groups))
-		latestIDs := make([]int64, len(groups))
-		for i, g := range groups {
-			latestIDs[i] = g.latestArt().ID
-		}
 		ok, err := m.d.Store.LatestSuccessfulScanReports(ctx, latestIDs)
 		if err != nil {
 			m.internal(w, r, err)
@@ -413,10 +463,63 @@ type packageDetail struct {
 }
 
 type pkgGroup struct {
+	summary *packageSummary
 	name    string
 	arts    []*store.Artifact // newest version first
 	latest  int               // index in arts of the latest stable version (0 if none is stable)
 	updated time.Time
+}
+
+type packageSummary struct {
+	count  int
+	repos  map[int64]struct{}
+	stable *store.Artifact
+}
+
+func (m *Module) packageGroups(ctx context.Context, eco store.Ecosystem, ids []int64, q string, summary bool) ([]*pkgGroup, error) {
+	if !summary {
+		arts, err := m.d.Store.ListFormatArtifacts(ctx, eco.Format, ids, q, "")
+		if err != nil {
+			return nil, err
+		}
+		return groupPackages(eco.ID, arts), nil
+	}
+	byName := make(map[string]*pkgGroup)
+	comparisons := make(map[[2]string]int)
+	var groups []*pkgGroup
+	err := m.d.Store.VisitPackageVersions(ctx, eco.Format, ids, q, func(row store.Artifact) {
+		a := &row
+		g := byName[a.Name]
+		if g == nil {
+			g = &pkgGroup{name: a.Name, summary: &packageSummary{repos: make(map[int64]struct{})}}
+			byName[a.Name] = g
+			groups = append(groups, g)
+		}
+		g.summary.count++
+		g.summary.repos[a.ProjectID] = struct{}{}
+		if a.UpdatedAt.After(g.updated) {
+			g.updated = a.UpdatedAt
+		}
+		newest := len(g.arts) == 0 || newerArtifact(eco.ID, packageVersion(a), packageVersion(g.arts[0]), comparisons)
+		best := g.summary.stable
+		if !newest && best != nil && (best == g.arts[0] || !newerArtifact(eco.ID, packageVersion(a), packageVersion(best), comparisons)) {
+			return
+		}
+		next := *a
+		if newest {
+			g.arts = append(g.arts[:0], &next)
+		}
+		if stableVersion(eco.ID, a.Version) {
+			g.summary.stable = &next
+		}
+	})
+	for _, g := range groups {
+		if best := g.summary.stable; best != nil && best != g.arts[0] {
+			g.arts = append(g.arts, best)
+			g.latest = 1
+		}
+	}
+	return groups, err
 }
 
 func (g *pkgGroup) latestArt() *store.Artifact { return g.arts[g.latest] }
@@ -425,6 +528,7 @@ func (g *pkgGroup) latestArt() *store.Artifact { return g.arts[g.latest] }
 // and picks each group's latest version: the newest stable one when any
 // version is stable, else the newest (R11-4).
 func groupPackages(eco string, arts []*store.Artifact) []*pkgGroup {
+	comparisons := make(map[[2]string]int)
 	by := map[string]*pkgGroup{}
 	var out []*pkgGroup
 	for _, a := range arts {
@@ -441,14 +545,7 @@ func groupPackages(eco string, arts []*store.Artifact) []*pkgGroup {
 	}
 	for _, g := range out {
 		sort.SliceStable(g.arts, func(i, j int) bool {
-			a, b := g.arts[i], g.arts[j]
-			if c := compareVersions(eco, a.Version, b.Version); c != 0 {
-				return c > 0
-			}
-			if !a.CreatedAt.Equal(b.CreatedAt) {
-				return a.CreatedAt.After(b.CreatedAt)
-			}
-			return a.ID > b.ID
+			return newerArtifact(eco, packageVersion(g.arts[i]), packageVersion(g.arts[j]), comparisons)
 		})
 		for i, a := range g.arts {
 			if stableVersion(eco, a.Version) {
@@ -584,6 +681,19 @@ func (m *Module) buildItems(ctx context.Context, eco store.Ecosystem, groups []*
 		it := &packageItem{Name: g.name, VersionsCount: len(g.arts), Older: []*versionView{},
 			Repositories: []string{}, UsedBy: u.usedBy(eco.ID, g.name, latest.Version, readable, nil),
 			Vulnerable: hasFindings(ok[latest.ID]), Frameworks: fws[latest.ID]}
+		if g.summary != nil {
+			it.VersionsCount = g.summary.count
+			it.Latest = view(latest)
+			if g.latest != 0 {
+				it.LatestAny = view(g.arts[0])
+			}
+			for id := range g.summary.repos {
+				it.Repositories = append(it.Repositories, readable[id].Name)
+			}
+			sort.Strings(it.Repositories)
+			items = append(items, it)
+			continue
+		}
 		repos := map[string]bool{}
 		for i, a := range g.arts {
 			vv := view(a)
@@ -633,12 +743,11 @@ func (m *Module) listEcosystemPackages(w http.ResponseWriter, r *http.Request) {
 		m.internal(w, r, err)
 		return
 	}
-	arts, err := m.d.Store.ListFormatArtifacts(ctx, eco.Format, ids, q, "")
+	groups, err := m.packageGroups(ctx, eco, ids, q, r.URL.Query().Get("summary") == "1")
 	if err != nil {
 		m.internal(w, r, err)
 		return
 	}
-	groups := groupPackages(eco.ID, arts)
 	frameworkTotals, groups, err := m.filterFramework(ctx, eco, groups, r.URL.Query().Get("framework"))
 	if err != nil {
 		if isBadInput(err) {

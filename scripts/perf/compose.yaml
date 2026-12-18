@@ -1,0 +1,87 @@
+x-owner: &owner
+  perf.anchorage.run: ${RUN_ID:?}
+services:
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.47
+    labels: *owner
+    environment:
+      ACCESS: ${ACCESS:?}
+      SECRET: ${SECRET:?}
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        printf '{"identities":[{"name":"perf","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' "$$ACCESS" "$$SECRET" >/tmp/identity.json
+        exec weed server -dir=/data -ip.bind=0.0.0.0 -master.volumeSizeLimitMB=1024 -volume.max=100 -s3 -s3.port=8333 -s3.config=/tmp/identity.json
+    volumes: [objects:/data]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8333/healthz"]
+      interval: 1s
+      timeout: 3s
+      retries: 45
+  postgres:
+    image: postgres:17
+    labels: *owner
+    profiles: [postgres]
+    environment:
+      POSTGRES_DB: anchorage
+      POSTGRES_USER: anchorage
+      POSTGRES_PASSWORD: ${PG_PASS:?}
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "anchorage", "-d", "anchorage"]
+      interval: 1s
+      timeout: 3s
+      retries: 45
+  gateway:
+    image: alpine/socat:latest
+    labels: *owner
+    networks: [default, ingress]
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        socat TCP4-LISTEN:8333,fork,reuseaddr TCP4:seaweedfs:8333 &
+        socat TCP4-LISTEN:5432,fork,reuseaddr TCP4:postgres:5432 &
+        exec socat TCP4-LISTEN:8080,fork,reuseaddr TCP4:app:8080
+    ports:
+      - "127.0.0.1::8080"
+      - "127.0.0.1::8333"
+      - "127.0.0.1::5432"
+  app:
+    image: ${RUN_ID:?}:local
+    labels: *owner
+    user: "${APP_USER:?}"
+    cpus: 2
+    mem_limit: 2g
+    environment:
+      ANCHORAGE_LISTEN: ":8080"
+      ANCHORAGE_EXTERNAL_URL: ${APP_URL:-http://127.0.0.1}
+      ANCHORAGE_DB_DRIVER: ${DB:?}
+      ANCHORAGE_DB_PATH: /data/anchorage.db
+      ANCHORAGE_DB_DSN: ${DSN:-}
+      ANCHORAGE_SECRET_KEY: ${KEY:?}
+      ANCHORAGE_ADMIN_USERNAME: admin
+      ANCHORAGE_ADMIN_PASSWORD: ${ADMIN_PASS:?}
+      ANCHORAGE_STORAGE_DRIVER: s3
+      ANCHORAGE_STORAGE_LOCK: "true"
+      ANCHORAGE_S3_ACCESS_KEY: ${ACCESS:?}
+      ANCHORAGE_S3_SECRET_KEY: ${SECRET:?}
+      ANCHORAGE_S3_ENDPOINT: seaweedfs:8333
+      ANCHORAGE_S3_BUCKET: anchorage
+      ANCHORAGE_S3_PATH_STYLE: "true"
+      ANCHORAGE_S3_CREATE_BUCKET: "true"
+      ANCHORAGE_SCANNER_ENABLED: "false"
+      ANCHORAGE_LIMITS_ENABLED: ${LIMITS:?}
+    volumes: ["./data:/data"]
+networks:
+  default:
+    internal: true
+    labels: *owner
+  ingress:
+    labels: *owner
+volumes:
+  objects:
+    labels: *owner
+  db:
+    labels: *owner

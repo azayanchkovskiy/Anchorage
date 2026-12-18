@@ -1,0 +1,27 @@
+package storage
+
+import (
+	"io"
+	"sync/atomic"
+	"time"
+)
+
+var PerfS3Count, PerfS3NS, PerfS3Bytes atomic.Int64
+
+func perfS3Timer() func() {
+	PerfS3Count.Add(1)
+	start := time.Now()
+	return func() { PerfS3NS.Add(time.Since(start).Nanoseconds()) }
+}
+
+type perfBody struct{ io.ReadSeekCloser }
+
+func (r perfBody) Read(b []byte) (int, error) {
+	start := time.Now()
+	n, err := r.ReadSeekCloser.Read(b)
+	PerfS3NS.Add(time.Since(start).Nanoseconds())
+	PerfS3Bytes.Add(int64(n))
+	return n, err
+}
+
+var _ io.ReadSeekCloser = perfBody{}

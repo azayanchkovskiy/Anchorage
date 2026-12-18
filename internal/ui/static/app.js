@@ -651,6 +651,7 @@ async function request(method, path, body, accept) {
 }
 
 async function apiRaw(method, path, body) {
+  const generation = sessionGeneration;
   const resp = await request(method, path, body);
   let text = '';
   try { text = await resp.text(); } catch (e) { throw new ApiError(0, t(NET_TEXT)); }
@@ -658,7 +659,7 @@ async function apiRaw(method, path, body) {
   if (text) { try { data = JSON.parse(text); } catch (e) { data = null; } }
   if (!resp.ok) {
     const detail = (data && data.error) || (data && data.errors && data.errors[0] && data.errors[0].message) || '';
-    if (resp.status === 401 && (state.me || state.auth) && path !== '/api/v1/me') {
+    if (generation === sessionGeneration && resp.status === 401 && (state.me || state.auth) && path !== '/api/v1/me') {
       toast(t('Сеанс завершён — войдите снова'), true);
       logout();
     }
@@ -680,6 +681,22 @@ function cloneData(d) {
 // navigation always re-fetches — this is request coalescing, not a cache, so
 // no response is ever served stale.
 const inflightGets = new Map();
+let sessionGeneration = 0;
+
+function nextSession() {
+  inflightGets.clear();
+  return ++sessionGeneration;
+}
+
+function resetNavigation() {
+  ++renderSeq;
+  clear($('app'));
+  state.projects = null;
+  state.groups = [];
+  state.ecosystems = null;
+  state.groupsError = state.navError = null;
+  renderSidebar();
+}
 
 async function api(method, path, body) {
   if (method !== 'GET' || body !== undefined) return apiRaw(method, path, body);
@@ -690,7 +707,7 @@ async function api(method, path, body) {
   try {
     return await pr;
   } finally {
-    inflightGets.delete(path);
+    if (inflightGets.get(path) === pr) inflightGets.delete(path);
   }
 }
 
@@ -749,24 +766,36 @@ function bumpAuthEpoch() {
 }
 async function onAuthEpoch() {
   if (state.auth) return; // a robot tab keeps its own credentials
+  const generation = nextSession();
   const before = state.me ? state.me.name : null;
   let me = null;
   try { me = await api('GET', '/api/v1/me'); } catch (e) {
-    if (e.status !== 401) return; // unreachable: keep the current view
+    if (generation !== sessionGeneration) return;
+    if (e.status !== 401) {
+      state.me = null;
+      state.meUnknown = true;
+      resetNavigation();
+      renderUserbox();
+      makeCtx().render(errorState(e, retryAll));
+      return;
+    }
   }
+  if (generation !== sessionGeneration) return;
   const after = me ? me.name : null;
   state.me = me;
   state.meUnknown = false;
-  if (before === after) return;
-  if (!me) forgetProjectData();
+  if (!me || before !== after) forgetProjectData();
+  resetNavigation();
   renderUserbox();
-  await loadNav();
   if (me && location.hash.startsWith('#/login')) {
-    const next = state.route.query.get('next');
-    location.hash = next && /^#\/[^#\s\\]*$/.test(next) && !next.startsWith('#/login') ? next : '#/';
+    const next = parseHash().query.get('next');
+    const target = next && /^#\/[^#\s\\]*$/.test(next) && !next.startsWith('#/login') ? next : '#/';
+    await preloadNav(target);
+    if (generation === sessionGeneration) location.hash = target;
     return;
   }
-  await route();
+  await preloadNav(location.hash);
+  if (generation === sessionGeneration) await route();
 }
 // hasCap reports whether the signed-in user holds a system capability
 // (GET /api/v1/me capabilities; administrators hold all).
@@ -776,14 +805,17 @@ function hasCap(c) {
 }
 
 function logout() {
+  nextSession();
   const robot = !!state.auth;
   saveAuth(null);
   forgetProjectData();
   state.me = null;
+  resetNavigation();
   renderUserbox();
   return endSession(robot);
 }
 async function endSession(robot) {
+  const generation = sessionGeneration;
   if (robot) {
     // Only this tab's robot credentials go; a user session of the browser
     // (cookie) may take over.
@@ -794,8 +826,12 @@ async function endSession(robot) {
     await request('POST', '/api/v1/auth/logout').catch(() => null);
     bumpAuthEpoch();
   }
-  loadNav();
-  location.hash = state.me ? '#/' : '#/login';
+  if (generation !== sessionGeneration) return;
+  window.addEventListener('hashchange', route);
+  const target = state.me ? '#/' : '#/login';
+  if (!state.me) loadNav();
+  if (location.hash === target) await route();
+  else location.hash = target;
 }
 
 // Run an async action with an error toast; returns the result or undefined.
@@ -850,7 +886,23 @@ function registryHost() {
 
 // ---------- data loading ----------
 
+async function preloadNav(hash) {
+  const { path } = parseHash(hash);
+  if (!gated() && (path === '/packages' || path === '/packages/repos')) return;
+  if (!gated() && (path === '/search' || /^\/projects\/[^/]+\/packages$/.test(path) || /^\/packages\/(php|go|python|node|terraform)$/.test(path))) {
+    await loadProjectNav(null, true);
+    return;
+  }
+  if (path !== '/' || gated()) await loadNav();
+}
+
 async function loadNav() {
+  await loadProjectNav();
+}
+
+async function loadProjectNav(ctx, deferCounts = false) {
+  const generation = sessionGeneration;
+  const current = () => generation === sessionGeneration && (!ctx || ctx.alive());
   applyGate();
   if (gated()) {
     state.projects = [];
@@ -861,11 +913,16 @@ async function loadNav() {
   }
   // Signed in after the login window: the full system information.
   if (state.me && state.sys && state.sys.limited) {
-    try { state.sys = await api('GET', '/api/v1/systeminfo'); } catch (e) { /* keep the limited one */ }
+    try {
+      const sys = await api('GET', '/api/v1/systeminfo');
+      if (current()) state.sys = sys;
+    } catch (e) { /* keep the limited one */ }
+    if (!current()) return;
     renderVersion();
   }
-  const [pr, gr, er] = await Promise.allSettled([api('GET', '/api/v1/projects'), api('GET', '/api/v1/groups'), api('GET', '/api/v1/ecosystems')]);
-  state.ecosystems = er.status === 'fulfilled' && Array.isArray(er.value) ? er.value : null;
+  const [pr, gr, er] = await Promise.allSettled([api('GET', '/api/v1/projects'), api('GET', '/api/v1/groups'), ctx || deferCounts ? null : api('GET', '/api/v1/ecosystems')]);
+  if (!current()) return;
+  if (!ctx && !deferCounts) state.ecosystems = er.status === 'fulfilled' && Array.isArray(er.value) ? er.value : null;
   if (pr.status === 'fulfilled') {
     state.projects = Array.isArray(pr.value) ? pr.value : [];
     state.navError = null;
@@ -878,31 +935,47 @@ async function loadNav() {
   renderSidebar();
 }
 
-async function loadDocs(force) {
+async function loadDocs(force, ctx) {
   if (gated()) return [];
   if (state.docs && !force) return state.docs;
+  const generation = sessionGeneration;
+  const lang = docsLangQuery();
+  const current = () => generation === sessionGeneration && lang === docsLangQuery() && (!ctx || ctx.alive());
   try {
-    const list = await api('GET', '/ui/docs' + docsLangQuery());
+    const list = await api('GET', '/ui/docs' + lang);
+    if (!current()) return [];
     state.docs = Array.isArray(list) ? list : [];
     state.docsError = null;
   } catch (e) {
+    if (!current()) return [];
     state.docsError = e;
     if (!state.docs) state.docs = null;
   }
-  renderSidebar();
+  if (ctx) {
+    const list = $('sbs-docs');
+    if (list && state.docs?.some((d) => d.slug === DOCS_ABOUT) && !list.querySelector('a[href="#/docs/' + DOCS_ABOUT + '"]')) {
+      list.append(sbItem('#/docs/' + DOCS_ABOUT, t('О проекте'), false, { icon: iconSvg(BRAND_SMALL, 'ic') }));
+    }
+  } else renderSidebar();
   return state.docs;
 }
 
 async function loadSession() {
-  try { state.sys = await api('GET', '/api/v1/systeminfo'); } catch (e) { state.sys = null; }
+  const generation = sessionGeneration;
+  const sys = await api('GET', '/api/v1/systeminfo').catch(() => null);
+  if (generation !== sessionGeneration) return;
+  state.sys = sys;
   renderVersion();
   // The session cookie (or a robot's Basic credentials) is sent
   // automatically; 401 means not signed in.
   if (!state.me) {
     try {
-      state.me = await api('GET', '/api/v1/me');
+      const me = await api('GET', '/api/v1/me');
+      if (generation !== sessionGeneration) return;
+      state.me = me;
       state.meUnknown = false;
     } catch (e) {
+      if (generation !== sessionGeneration) return;
       // Only drop saved credentials when the server actually rejected them.
       if (e.status === 401) saveAuth(null);
       state.me = null;
@@ -915,9 +988,16 @@ async function loadSession() {
 async function retryAll() {
   const main = $('app');
   clear(main).append(h('p', { class: 'loading' }, t('Подключение к серверу…')));
+  const generation = sessionGeneration;
   await loadSession();
-  await Promise.all([loadNav(), loadDocs(true)]);
-  await route();
+  if (generation !== sessionGeneration) return;
+  const overview = parseHash().path === '/';
+  if (overview) {
+    state.docs = null;
+    state.docsError = null;
+  }
+  await Promise.all([preloadNav(location.hash), overview ? null : loadDocs(true)]);
+  if (generation === sessionGeneration) await route();
 }
 
 function serviceProjects() { return (state.projects || []).filter((p) => kindOf(p) === 'service'); }
@@ -1707,8 +1787,8 @@ const routes = [
   { re: /^\/admin\/audit$/, fn: viewAudit, admin: true, cap: 'audit' },
 ];
 
-function parseHash() {
-  let raw = (location.hash || '#/').slice(1);
+function parseHash(hash = location.hash) {
+  let raw = (hash || '#/').slice(1);
   let anchor = '';
   const ai = raw.indexOf('#');
   if (ai >= 0) { anchor = raw.slice(ai + 1); raw = raw.slice(0, ai); }
@@ -1758,12 +1838,15 @@ async function route() {
     ctx.render(pageHead({ title: t('Администрирование') }), errorState(new ApiError(403, humanStatus(403))));
     return;
   }
+  if ((pm || path === '/search') && state.ecosystems === null && inflightGets.has('/api/v1/ecosystems')) refreshEcosystems(ctx);
+  if (path !== '/' && !path.startsWith('/docs') && !state.docs && !state.docsError) loadDocs(false, ctx);
   const params = path.match(r.re).slice(1).map((x) => {
     if (x === undefined) return undefined;
     try { return decodeURIComponent(x); } catch (e) { return x; }
   });
   try {
     await r.fn(ctx, ...params);
+    if (ctx.alive() && (path === '/search' || pm) && state.ecosystems === null && !inflightGets.has('/api/v1/ecosystems')) refreshEcosystems(ctx);
   } catch (e) {
     ctx.render(errorState(e));
   }
@@ -1786,6 +1869,7 @@ function viewLogin(ctx) {
       ev.preventDefault();
       err.textContent = '';
       submit.disabled = true;
+      const generation = nextSession();
       const prev = state.auth;
       const name = user.value.trim();
       // Robot accounts keep HTTP Basic in this tab (no server-side session).
@@ -1801,18 +1885,24 @@ function viewLogin(ctx) {
             await api('POST', '/api/v1/auth/login', { username: name, password: pass.value });
           } catch (e) {
             // 400: a robot (e.g. named with an earlier name template).
-            if (e.status !== 400) throw e;
+            if (generation !== sessionGeneration || e.status !== 400) throw e;
             robotLogin();
           }
         }
-        state.me = await api('GET', '/api/v1/me');
+        if (generation !== sessionGeneration) return;
+        const me = await api('GET', '/api/v1/me');
+        if (generation !== sessionGeneration) return;
+        state.me = me;
         state.meUnknown = false;
         saveAuth(state.auth);
         if (!state.auth) bumpAuthEpoch();
+        resetNavigation();
         renderUserbox();
-        await loadNav();
-        location.hash = safeNext;
+        await preloadNav(safeNext);
+        if (generation === sessionGeneration) location.hash = safeNext;
       } catch (e) {
+        if (generation !== sessionGeneration) return;
+        nextSession();
         state.auth = prev;
         err.textContent = e.status === 401 ? t('Неверное имя пользователя или пароль') : errText(e);
       } finally {
@@ -1854,6 +1944,7 @@ async function viewSso(ctx) {
   ctx.render(pageHead({ title: t('Вход') }), loading(t('Вход…')));
   // The answer sets the HttpOnly session cookie (its token field is for API
   // clients and is not used here).
+  const generation = nextSession();
   let ok = false;
   try {
     const resp = await fetch('/api/v1/auth/sso/exchange', {
@@ -1863,15 +1954,19 @@ async function viewSso(ctx) {
     });
     ok = resp.ok;
   } catch (e) { ok = false; }
+  if (generation !== sessionGeneration) return;
   if (!ok) { location.replace('#/login?sso_error=state'); return; }
   saveAuth(null); // a robot signed in in this tab gives way to the user
   try {
-    state.me = await api('GET', '/api/v1/me');
+    const me = await api('GET', '/api/v1/me');
+    if (generation !== sessionGeneration) return;
+    state.me = me;
     state.meUnknown = false;
     bumpAuthEpoch();
+    resetNavigation();
     renderUserbox();
-    await loadNav();
-    location.replace(safeNext);
+    await preloadNav(safeNext);
+    if (generation === sessionGeneration) location.replace(safeNext);
   } catch (e) {
     ctx.render(pageHead({ title: t('Вход') }), errorState(e));
   }
@@ -2251,11 +2346,62 @@ function integrationsSection(ctx) {
   return sec;
 }
 
+function updateEcosystemCounts(entries) {
+  const nav = $('sb-nav');
+  if (!nav) return;
+  for (const e of entries) {
+    const link = nav.querySelector('a[href="' + ecosystemHref(e.id) + '"]');
+    if (!link) continue;
+    const count = link.querySelector('.count');
+    if (e.packages === null) {
+      link.title = e.title;
+      link.setAttribute('aria-label', e.title);
+      count?.remove();
+    } else {
+      link.title = e.title + ': ' + nPackages(e.packages);
+      link.setAttribute('aria-label', e.title + ', ' + e.packages);
+      if (count) count.textContent = String(e.packages);
+      else link.append(h('span', { class: 'count', 'aria-hidden': 'true' }, String(e.packages)));
+    }
+  }
+}
+
+async function loadOverviewEcosystems(ctx, panel) {
+  const generation = sessionGeneration;
+  const current = () => generation === sessionGeneration && ctx.alive();
+  const load = async () => {
+    if (!current()) return;
+    panel.dataset.overviewPackages = 'loading';
+    clear(panel).append(h('p', { class: 'muted', role: 'status' }, t('Загружаем статистику пакетов')));
+    const list = await api('GET', '/api/v1/ecosystems').catch(() => null);
+    if (!current()) return;
+    if (!Array.isArray(list)) {
+      panel.dataset.overviewPackages = 'error';
+      clear(panel).append(h('p', { class: 'inline-error', role: 'alert' },
+        t('Не удалось загрузить статистику'), ' ',
+        h('button', { type: 'button', class: 'sm', onclick: load }, t('Повторить'))));
+      return;
+    }
+    state.ecosystems = list;
+    const entries = ecosystemList(list);
+    clear(panel).append(ecoTiles(entries));
+    panel.dataset.overviewPackages = list.length ? 'ready' : 'empty';
+    updateEcosystemCounts(entries);
+  };
+  await load();
+}
+
 async function viewOverview(ctx) {
   setTitle(t('Обзор'));
   ctx.render(pageHead({ title: t('Обзор') }), loading());
-  await loadNav();
-  if (!ctx.alive()) return;
+  const generation = sessionGeneration;
+  state.ecosystems = null;
+  const panel = h('div', {});
+  const projects = loadProjectNav(ctx);
+  if (!state.docsError) loadDocs(false, ctx);
+  loadOverviewEcosystems(ctx, panel);
+  await projects;
+  if (generation !== sessionGeneration || !ctx.alive()) return;
   const canCreate = canCreateProjects();
   const headActions = [];
   if (!state.me) headActions.push(h('a', { class: 'btn primary', href: '#/login' }, t('Войти')));
@@ -2288,6 +2434,7 @@ async function viewOverview(ctx) {
       text: [t('Проект сервиса хранит Docker-образы одного сервиса. Пакеты PHP, Go и Python держите в репозиториях пакетов — их видно в разделе «Пакеты» по языкам.')],
       actions: acts,
     }));
+    out.push(panel);
     ctx.render(out);
     return;
   }
@@ -2329,7 +2476,7 @@ async function viewOverview(ctx) {
   const pkHead = sectionHead(t('Пакеты по языкам'), null,
     [h('a', { class: 'btn sm ghost', href: '#/packages/repos' }, t('Репозитории пакетов') + (repos.length ? ' · ' + repos.length : ''))]);
   pkHead.firstChild.id = 'ov-pkg';
-  pk.append(pkHead, ecoTiles(ecosystemList(state.ecosystems)));
+  pk.append(pkHead, panel);
   out.push(pk);
   ctx.render(out);
   const focusGroup = state.route.query.get('group');
@@ -2793,7 +2940,10 @@ async function tabArtifacts(p, body, category) {
     clear(chipsBox);
     if (el) chipsBox.append(el);
   }
+  let request = 0;
   async function load() {
+    if (!body.isConnected) return;
+    const current = ++request;
     clear(list).append(loading(t('Загрузка пакетов…')));
     const qs = new URLSearchParams({ category, page: String(page), page_size: String(pageSize) });
     if (fmt) qs.set('format', fmt);
@@ -2802,9 +2952,10 @@ async function tabArtifacts(p, body, category) {
     try {
       res = await api('GET', '/api/v1/projects/' + encodeURIComponent(p.name) + '/artifacts?' + qs);
     } catch (e) {
-      clear(list).append(errorState(e, load));
+      if (current === request) clear(list).append(errorState(e, load));
       return;
     }
+    if (current !== request) return;
     clear(list);
     // Defensive: a server that ignores "category" returns every format.
     const items = (res.items || []).filter((a) => a.format !== 'docker');
@@ -2819,7 +2970,7 @@ async function tabArtifacts(p, body, category) {
     append(list, viewEl, pager(page, Math.ceil(res.total / pageSize), res.total, (n) => { page = n; load(); }));
   }
   let timer;
-  q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { page = 1; load(); }, 300); });
+  q.addEventListener('input', () => { request++; clearTimeout(timer); timer = setTimeout(() => { page = 1; load(); }, 300); });
   drawChips();
   append(body, h('div', { class: 'toolbar' }, q, chipsBox, viewToggle, h('span', { class: 'spacer' }), state.me ? scanAllButton(p) : null), list);
   setHashParam('view', pkgViewParam(view, lsGet(PKG_VIEW_KEY, '')));
@@ -4437,20 +4588,38 @@ function pkgCard(eco, item) {
     const body = h('div', { class: 'older', id, hidden: true });
     const btn = h('button', { type: 'button', class: 'disclosure', 'aria-expanded': 'false', 'aria-controls': id },
       t('Ещё {n} {unit}', { n: older.total, unit: plural(older.total, 'версия', 'версии', 'версий') }), h('span', { class: 'chev', 'aria-hidden': 'true' }, '▸'));
+    let requested = false;
+    async function showVersions() {
+      if (requested) return;
+      requested = true;
+      if (older.list.length) return drawOlder(older);
+      clear(body).append(loading(t('Загрузка пакета…')));
+      try {
+        const detail = await api('GET', '/api/v1/ecosystems/' + encodeURIComponent(eco.id) + '/packages/' + pkgPath(item.name));
+        if (body.isConnected) drawOlder(pkgOlder(detail));
+      } catch (e) {
+        requested = false;
+        if (body.isConnected) clear(body).append(errorState(e, showVersions));
+      }
+    }
+    function drawOlder(older) {
+      clear(body);
+      if (older.list.length) {
+        body.append(h('ul', { class: 'older-l' }, older.list.map((v) => h('li', {},
+          h('span', { class: 'ov mono' }, v.version),
+          h('span', { class: 'om' }, fmtDay(v.pushed_at) + ' · ' + fmtBytes(v.size) + ' · ' +
+            (v.used ? v.used + ' ' + plural(v.used, 'использование', 'использования', 'использований') : t('не используется'))),
+          v.scan === undefined ? null : cveCircles(v.scan, { href: packageHref(eco.id, item.name) + '?v=' + encodeURIComponent(v.version) })))));
+      }
+      if (older.hidden > 0) body.append(h('p', { class: 'small' }, h('a', { href: packageHref(eco.id, item.name) }, t('Все версии ({n})', { n: older.total + 1 }) + ' →')));
+    }
     btn.addEventListener('click', () => {
       const open = btn.getAttribute('aria-expanded') !== 'true';
       btn.setAttribute('aria-expanded', open ? 'true' : 'false');
       btn.lastChild.textContent = open ? '▾' : '▸';
       body.hidden = !open;
+      if (open) showVersions();
     });
-    if (older.list.length) {
-      body.append(h('ul', { class: 'older-l' }, older.list.map((v) => h('li', {},
-        h('span', { class: 'ov mono' }, v.version),
-        h('span', { class: 'om' }, fmtDay(v.pushed_at) + ' · ' + fmtBytes(v.size) + ' · ' +
-          (v.used ? v.used + ' ' + plural(v.used, 'использование', 'использования', 'использований') : t('не используется'))),
-        v.scan === undefined ? null : cveCircles(v.scan, { href: packageHref(eco.id, item.name) + '?v=' + encodeURIComponent(v.version) })))));
-    }
-    if (older.hidden > 0) body.append(h('p', { class: 'small' }, h('a', { href: packageHref(eco.id, item.name) }, t('Все версии ({n})', { n: older.total + 1 }) + ' →')));
     card.append(h('div', { class: 'pkg-older' }, btn, body));
   }
   return card;
@@ -4526,10 +4695,13 @@ function ecoTiles(list) {
     e.vulnerable !== null ? (e.vulnerable > 0 ? badge(e.vulnerable + ' ' + plural(e.vulnerable, 'уязвимый', 'уязвимых', 'уязвимых'), 'scan vuln') : badge(t('уязвимых нет'), 'scan ok')) : null)))));
 }
 
-async function refreshEcosystems() {
+async function refreshEcosystems(ctx) {
+  const generation = sessionGeneration;
   try {
     const list = await api('GET', '/api/v1/ecosystems');
-    if (Array.isArray(list)) { state.ecosystems = list; renderSidebar(); }
+    if (generation !== sessionGeneration || !ctx.alive() || !Array.isArray(list)) return;
+    state.ecosystems = list;
+    updateEcosystemCounts(ecosystemList(list));
   } catch (e) { /* keep the last known counts */ }
 }
 
@@ -4663,12 +4835,16 @@ async function viewEcosystem(ctx, id) {
     const s = qs.toString();
     history.replaceState(null, '', ecosystemHref(id) + (s ? '?' + s : ''));
   }
+  let request = 0, lastPage = null;
   async function load() {
+    if (!ctx.alive()) return;
+    const current = ++request;
+    lastPage = null;
     syncURL();
     shown = null;
     clear(results).append(view === 'list' ? loading(t('Загрузка пакетов…'), 6) : h('div', { class: 'pkg-grid', role: 'status', 'aria-label': t('Загрузка пакетов…') },
       [0, 1, 2, 3, 4, 5].map(() => h('div', { class: 'pkg-card sk', 'aria-hidden': 'true' }, h('span', { class: 'sk-bar' }), h('span', { class: 'sk-bar' }), h('span', { class: 'sk-bar' })))));
-    const qs = new URLSearchParams({ page: String(page), page_size: String(pageSize), sort: sort.value });
+    const qs = new URLSearchParams({ page: String(page), page_size: String(pageSize), sort: sort.value, summary: '1' });
     if (q.value.trim()) qs.set('q', q.value.trim());
     if (onlyVuln) qs.set('vulnerable', '1');
     if (framework) qs.set('framework', framework);
@@ -4676,13 +4852,14 @@ async function viewEcosystem(ctx, id) {
     try {
       res = await api('GET', '/api/v1/ecosystems/' + encodeURIComponent(id) + '/packages?' + qs);
     } catch (e) {
-      if (!ctx.alive()) return;
+      if (!ctx.alive() || current !== request) return;
       drawStats(null, null);
       clear(results).append(errorState(e, load));
       return;
     }
-    if (!ctx.alive()) return;
+    if (!ctx.alive() || current !== request) return;
     const items = (res && Array.isArray(res.items) ? res.items : []).filter((it) => it && it.name);
+    lastPage = { res, items };
     drawStats(res, items);
     drawFw(res);
     clear(results);
@@ -4721,12 +4898,16 @@ async function viewEcosystem(ctx, id) {
     }
   }
   let timer;
-  q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { page = 1; load(); }, 300); });
+  q.addEventListener('input', () => { request++; clearTimeout(timer); timer = setTimeout(() => { page = 1; load(); }, 300); });
   sort.addEventListener('change', () => { page = 1; load(); });
   drawStats(null, null);
   drawFw(null);
   ctx.render(pageHead({ title: known.title, crumbs, sub: t('Все пакеты экосистемы из доступных вам репозиториев: последняя версия, сканирование и где они используются.') }), canvas);
-  refreshEcosystems().then(() => { if (ctx.alive() && !results.querySelector('.pkg-view')) drawStats(null, null); });
+  refreshEcosystems(ctx).then(() => {
+    if (!ctx.alive()) return;
+    drawStats(lastPage?.res || null, lastPage?.items || null);
+    drawFw(lastPage?.res);
+  });
   await load();
 }
 
@@ -4877,18 +5058,21 @@ async function viewSearch(ctx) {
   if (params.get('format')) fmt.value = params.get('format');
   const results = h('div', { 'aria-live': 'polite' });
   const sort = { key: null, dir: 'asc' };
+  let request = 0;
   async function run() {
+    const current = ++request;
     const qs = new URLSearchParams();
     if (q.value.trim()) qs.set('q', q.value.trim());
     if (fmt.value) qs.set('format', fmt.value);
     clear(results).append(loading(t('Поиск…')));
     try {
       const res = await api('GET', '/api/v1/search?' + qs);
+      if (!ctx.alive() || current !== request) return;
       clear(results);
       append(results, res.items.length
         ? [h('p', { class: 'small muted' }, (res.total > res.items.length ? t('Найдено: {n} из {total}', { n: res.items.length, total: res.total }) : t('Найдено: {n}', { n: res.items.length }))), artifactTable(res.items, run, { showProject: true, sort })]
         : stateBox({ title: t('Ничего не найдено'), text: t('Попробуйте другое имя или формат.') }));
-    } catch (e) { clear(results).append(errorState(e, run)); }
+    } catch (e) { if (ctx.alive() && current === request) clear(results).append(errorState(e, run)); }
   }
   ctx.render(pageHead({ title: t('Поиск артефактов'), sub: t('По всем проектам, к которым у вас есть доступ.') }),
     h('form', { class: 'toolbar', onsubmit: (ev) => { ev.preventDefault(); run(); } },
@@ -5894,14 +6078,19 @@ async function boot() {
   syncLang();
   state.auth = loadAuth();
   renderSidebar();
-  await loadSession();
-  await Promise.all([loadNav(), loadDocs()]);
-  if (!location.hash) history.replaceState(null, '', '#/');
-  window.addEventListener('hashchange', route);
+  const generation = sessionGeneration;
   // Follow sign-ins and logouts of other tabs (see bumpAuthEpoch).
   window.addEventListener('storage', (ev) => {
-    if (ev.key === AUTH_EPOCH_KEY && ev.storageArea === localStorage) onAuthEpoch();
+    if (ev.key !== AUTH_EPOCH_KEY || ev.storageArea !== localStorage || state.auth) return;
+    window.addEventListener('hashchange', route);
+    return onAuthEpoch();
   });
+  await loadSession();
+  if (generation !== sessionGeneration) return;
+  await Promise.all([preloadNav(location.hash), parseHash().path === '/' ? null : loadDocs()]);
+  if (generation !== sessionGeneration) return;
+  if (!location.hash) history.replaceState(null, '', '#/');
+  window.addEventListener('hashchange', route);
   await route();
 }
 
